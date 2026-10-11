@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Entorno virtual
+.venv/
+venv/
+env/
+
+# Base de datos local (contiene datos reales de clientes)
+conciliador.db
+
+# Archivos exportados del ERP/banco (datos sensibles)
+*.xls
+*.xlsx
+
+# Secrets
+.env
+
+# IDEs
+.vscode/
+.idea/
+
+# Sistema
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log

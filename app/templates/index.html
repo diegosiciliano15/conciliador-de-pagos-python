@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Conciliador Bancario Auxiliar</title>
+    <!--Tailwind CSS desde CDN para cero configuracion-->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!--Alpine.js para la logica reactiva del Frontend-->
+    <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen" x-data="conciliadorApp()">
+
+    <!--Encabezado principal-->
+    <header class="bg-slate-900 text-white shadow-lg py-4 px-6 mb-6 flex justify-between items-center">
+        <div class="flex items-center space-x-3">
+            <svg class="w-8 h-8 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+            </svg>
+            <h1 class="text-xl font-bold tracking-wide">Conciliación Bancaria Auxiliar</h1>
+        </div>
+        <span class="text-xs bg-slate-800 px-3 py-1 rounded-full text-slate-400">MVP v1.0 - by Diego Siciliano- El Salvador</span>
+    </header>
+
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+
+        <!-- 1. Sección Carga de Archivos Excel -->
+         <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+            <h2 class="text-lg font-semibold text-slate-800 mb-4 flex items-center gap-2">
+                <span>📁</span> Carga de Archivos de Jornada
+            </h2>
+
+            <form @submit.prevent="procesarArchivos()" class="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+                <!-- Archivo Banco -->
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">Estado de Cuenta Banco (.xls / .xlsx)</label>
+                    <input type="file" @change="bancoFile = $event.target.files[0]" required
+                           class="w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 border border-slate-300 rounded-lg cursor-pointer">
+                </div>
+
+                <!-- Archivo ERP -->
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">Reporte Facturas ERP (.xlsx)</label>
+                    <input type="file" @change="erpFile = $event.target.files[0]" required
+                           class="w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 border border-slate-300 rounded-lg cursor-pointer">
+                </div>
+
+                <!-- Botón de Procesar -->
+                <div>
+                    <button type="submit" :disabled="loading"
+                            class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 px-4 rounded-lg shadow-sm transition duration-150 flex justify-center items-center gap-2 disabled:opacity-50">
+                        <template x-if="!loading">
+                            <span>🚀 Iniciar Conciliación</span>
+                        </template>
+                        <template x-if="loading">
+                            <span class="flex items-center gap-2">
+                                <svg class="animate-spin h-5 w-5 text-white" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+                                Procesando...
+                            </span>
+                        </template>
+                    </button>
+                </div>
+            </form>
+        </div>
+
+        <!-- 2. Tarjetas de Resumen y Métricas (Semáforo) -->
+         <template x-if="resultados.length > 0">
+            <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
+                <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                    <p class="text-sm font-medium text-slate-500">Total Transacciones</p>
+                    <p class="text-2xl font-bold text-slate-900" x-text="resultados.length"></p>
+                </div>
+                <div class="bg-emerald-50 p-4 rounded-xl border border-emerald-200 shadow-sm">
+                    <p class="text-sm font-medium text-emerald-700">🟢 Exactas (Verde)</p>
+                    <p class="text-2xl font-bold text-emerald-800" x-text="contarPorEstado('VERDE')"></p>
+                </div>
+                <div class="bg-amber-50 p-4 rounded-xl border border-amber-200 shadow-sm">
+                    <p class="text-sm font-medium text-amber-700">🟡 Revisión (Amarillo)</p>
+                    <p class="text-2xl font-bold text-amber-800" x-text="contarPorEstado('AMARILLO')"></p>
+                </div>
+                <div class="bg-rose-50 p-4 rounded-xl border border-rose-200 shadow-sm">
+                    <p class="text-sm font-medium text-rose-700">🔴 Desconocidas (Rojo)</p>
+                    <p class="text-2xl font-bold text-rose-800" x-text="contarPorEstado('ROJO')"></p>
+                </div>
+            </div>
+        </template>
+
+        <!-- 3. Tablero Principal de Resultados -->
+        <template x-if="resultados.length > 0">
+            <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+                <div class="p-4 border-b border-slate-200 bg-slate-50 flex justify-between items-center">
+                    <h3 class="font-semibold text-slate-800">Detalle de Pagos Recibidos</h3>
+                    <!-- Filtro rápido de semáforo -->
+                    <div class="flex gap-2">
+                        <button @click="filtroEstado = 'TODOS'" :class="filtroEstado === 'TODOS' ? 'bg-slate-800 text-white' : 'bg-slate-200 text-slate-700'" class="px-3 py-1 rounded-md text-xs font-medium">Todos</button>
+                        <button @click="filtroEstado = 'VERDE'" :class="filtroEstado === 'VERDE' ? 'bg-emerald-600 text-white' : 'bg-emerald-100 text-emerald-800'" class="px-3 py-1 rounded-md text-xs font-medium">Verde</button>
+                        <button @click="filtroEstado = 'AMARILLO'" :class="filtroEstado === 'AMARILLO' ? 'bg-amber-600 text-white' : 'bg-amber-100 text-amber-800'" class="px-3 py-1 rounded-md text-xs font-medium">Amarillo</button>
+                        <button @click="filtroEstado = 'ROJO'" :class="filtroEstado === 'ROJO' ? 'bg-rose-600 text-white' : 'bg-rose-100 text-rose-800'" class="px-3 py-1 rounded-md text-xs font-medium">Rojo</button>
+                    </div>
+                </div>
+
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse text-sm">
+                        <thead>
+                            <tr class="bg-slate-100 text-slate-600 uppercase text-xs">
+                                <th class="py-3 px-4">Estado</th>
+                                <th class="py-3 px-4">Fecha</th>
+                                <th class="py-3 px-4">Referencia</th>
+                                <th class="py-3 px-4">Concepto Banco</th>
+                                <th class="py-3 px-4 text-right">Monto</th>
+                                <th class="py-3 px-4">Cliente ERP</th>
+                                <th class="py-3 px-4">Facturas Asociadas</th>
+                                <th class="py-3 px-4 text-center">Acción</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-200">
+                            <template x-for="(row, idx) in resultadosFiltrados" :key="idx">
+                                <tr :class="{
+                                    'bg-emerald-50/40 hover:bg-emerald-50': row.estado === 'VERDE',
+                                    'bg-amber-50/40 hover:bg-amber-50': row.estado === 'AMARILLO',
+                                    'bg-rose-50/40 hover:bg-rose-50': row.estado === 'ROJO'
+                                }">
+                                    <!-- Badge Estado -->
+                                    <td class="py-3 px-4 font-semibold">
+                                        <span x-show="row.estado === 'VERDE'" class="px-2.5 py-1 rounded-full text-xs bg-emerald-100 text-emerald-800">🟢 Exacto</span>
+                                        <span x-show="row.estado === 'AMARILLO'" class="px-2.5 py-1 rounded-full text-xs bg-amber-100 text-amber-800">🟡 Revisar</span>
+                                        <span x-show="row.estado === 'ROJO'" class="px-2.5 py-1 rounded-full text-xs bg-rose-100 text-rose-800">🔴 Desconocido</span>
+                                    </td>
+                                    <td class="py-3 px-4 text-slate-600" x-text="row.fecha"></td>
+                                    <td class="py-3 px-4 font-mono text-xs text-slate-500" x-text="row.referencia"></td>
+                                    <td class="py-3 px-4 font-medium text-slate-800" x-text="row.depositante_original"></td>
+                                    <td class="py-3 px-4 text-right font-bold text-slate-900" x-text="'$' + row.monto.toFixed(2)"></td>
+                                    
+                                    <!-- Cliente ERP o Campo de Asignación -->
+                                    <td class="py-3 px-4">
+                                        <template x-if="row.codigo_cliente">
+                                            <div>
+                                                <span class="font-bold text-slate-800" x-text="row.codigo_cliente"></span>
+                                                <div class="text-xs text-slate-500 truncate max-w-xs" x-text="row.razon_social"></div>
+                                            </div>
+                                        </template>
+                                        <template x-if="!row.codigo_cliente">
+                                            <input type="text" x-model="row.nuevoCodigoCliente" placeholder="Ingresar Código ERP..." 
+                                                   class="text-xs p-1.5 border border-rose-300 rounded w-full focus:outline-none focus:ring-1 focus:ring-rose-500">
+                                        </template>
+                                    </td>
+
+                                    <!-- Facturas Sugeridas -->
+                                    <td class="py-3 px-4">
+                                        <template x-if="row.facturas_sugeridas && row.facturas_sugeridas.length > 0">
+                                            <div class="flex flex-wrap gap-1">
+                                                <template x-for="f in row.facturas_sugeridas" :key="f.factura">
+                                                    <span class="bg-white border border-slate-300 px-2 py-0.5 rounded text-xs text-slate-700 shadow-2xs"
+                                                          x-text="f.factura + ' ($' + f.monto + ')'"></span>
+                                                </template>
+                                            </div>
+                                        </template>
+                                        <template x-if="!row.facturas_sugeridas || row.facturas_sugeridas.length === 0">
+                                            <span class="text-xs text-slate-400 italic">Sin factura directa</span>
+                                        </template>
+                                    </td>
+
+                                    <!-- Botón de Aprendizaje Manual (Guardar Alias) -->
+                                    <td class="py-3 px-4 text-center">
+                                        <template x-if="row.estado === 'ROJO'">
+                                            <button @click="guardarAliasManual(row)" 
+                                                    class="bg-rose-600 hover:bg-rose-700 text-white text-xs px-2.5 py-1.5 rounded transition shadow-2xs">
+                                                💾 Guardar Alias
+                                            </button>
+                                        </template>
+                                        <template x-if="row.estado !== 'ROJO'">
+                                            <span class="text-xs text-slate-400">✓ Resuelto</span>
+                                        </template>
+                                    </td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </template>
+
+    </main>
+
+    <!-- Lógica de Alpine.js para la interactividad -->
+    <script>
+        function conciliadorApp() {
+            return {
+                bancoFile: null,
+                erpFile: null,
+                loading: false,
+                resultados: [],
+                filtroEstado: 'TODOS',
+
+                async procesarArchivos() {
+                    if (!this.bancoFile || !this.erpFile) {
+                        alert("Por favor selecciona ambos archivos Excel.");
+                        return;
+                    }
+
+                    this.loading = true;
+                    let formData = new FormData();
+                    formData.append("file_banco", this.bancoFile);
+                    formData.append("file_erp", this.erpFile);
+                    formData.append("banco_nombre", "Davivienda");
+
+                    try {
+                        let response = await fetch('/api/procesar', {
+                            method: 'POST',
+                            body: formData
+                        });
+
+                        let res = await response.json();
+                        if (res.status === 'success') {
+                            this.resultados = res.data;
+                        } else {
+                            alert("Error al procesar: " + res.message);
+                        }
+                    } catch (error) {
+                        console.error(error);
+                        alert("Ocurrió un error al comunicarse con el servidor local.");
+                    } finally {
+                        this.loading = false;
+                    }
+                },
+
+                contarPorEstado(estado) {
+                    return this.resultados.filter(r => r.estado === estado).length;
+                },
+
+                get resultadosFiltrados() {
+                    if (this.filtroEstado === 'TODOS') return this.resultados;
+                    return this.resultados.filter(r => r.estado === this.filtroEstado);
+                },
+
+                async guardarAliasManual(row) {
+                    if (!row.nuevoCodigoCliente) {
+                        alert("Escribe el Código de Cliente del ERP antes de guardar el alias.");
+                        return;
+                    }
+
+                    let formData = new FormData();
+                    formData.append("codigo_cliente", row.nuevoCodigoCliente.trim());
+                    formData.append("alias_bancario", row.depositante_original);
+
+                    try {
+                        let response = await fetch('/api/alias', {
+                            method: 'POST',
+                            body: formData
+                        });
+                        let res = await response.json();
+
+                        if (res.status === 'success') {
+                            alert("Alias guardado. La próxima vez se reconocerá automáticamente.");
+                            row.codigo_cliente = row.nuevoCodigoCliente;
+                            row.estado = 'AMARILLO'; // Actualiza el estado visualmente
+                        } else {
+                            alert(res.message);
+                        }
+                    } catch (e) {
+                        alert("Error al guardar el alias.");
+                    }
+                }
+            }
+        }
+    </script>
+    
+</body>
+</html>
