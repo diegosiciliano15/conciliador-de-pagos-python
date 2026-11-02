@@ -30,7 +30,7 @@
                 <span>📁</span> Carga de Archivos de Jornada
             </h2>
 
-            <form @submit.prevent="procesarArchivos()" class="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+            <form @submit.prevent="procesarArchivos()" class="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
                 <!-- Archivo Banco -->
                 <div>
                     <label class="block text-sm font-medium text-slate-700 mb-1">Estado de Cuenta Banco (.xls / .xlsx)</label>
@@ -43,6 +43,18 @@
                     <label class="block text-sm font-medium text-slate-700 mb-1">Reporte Facturas ERP (.xlsx)</label>
                     <input type="file" @change="erpFile = $event.target.files[0]" required
                            class="w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 border border-slate-300 rounded-lg cursor-pointer">
+                </div>
+
+                <!-- Banco del archivo -->
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">Banco del archivo</label>
+                    <select x-model="bancoNombre"
+                            class="w-full text-sm text-slate-700 border border-slate-300 rounded-lg py-2.5 px-3 bg-white focus:outline-none focus:ring-1 focus:ring-blue-500">
+                        <option value="Davivienda">Davivienda</option>
+                        <option value="Agricola">Agrícola</option>
+                        <option value="Promerica">Promerica</option>
+                        <option value="BAC">BAC</option>
+                    </select>
                 </div>
 
                 <!-- Botón de Procesar -->
@@ -92,10 +104,10 @@
                     <h3 class="font-semibold text-slate-800">Detalle de Pagos Recibidos</h3>
                     <!-- Filtro rápido de semáforo -->
                     <div class="flex gap-2">
-                        <button @click="filtroEstado = 'TODOS'" :class="filtroEstado === 'TODOS' ? 'bg-slate-800 text-white' : 'bg-slate-200 text-slate-700'" class="px-3 py-1 rounded-md text-xs font-medium">Todos</button>
-                        <button @click="filtroEstado = 'VERDE'" :class="filtroEstado === 'VERDE' ? 'bg-emerald-600 text-white' : 'bg-emerald-100 text-emerald-800'" class="px-3 py-1 rounded-md text-xs font-medium">Verde</button>
-                        <button @click="filtroEstado = 'AMARILLO'" :class="filtroEstado === 'AMARILLO' ? 'bg-amber-600 text-white' : 'bg-amber-100 text-amber-800'" class="px-3 py-1 rounded-md text-xs font-medium">Amarillo</button>
-                        <button @click="filtroEstado = 'ROJO'" :class="filtroEstado === 'ROJO' ? 'bg-rose-600 text-white' : 'bg-rose-100 text-rose-800'" class="px-3 py-1 rounded-md text-xs font-medium">Rojo</button>
+                        <button @click="filtroEstado = 'TODOS'; pagina = 1" :class="filtroEstado === 'TODOS' ? 'bg-slate-800 text-white' : 'bg-slate-200 text-slate-700'" class="px-3 py-1 rounded-md text-xs font-medium">Todos</button>
+                        <button @click="filtroEstado = 'VERDE'; pagina = 1" :class="filtroEstado === 'VERDE' ? 'bg-emerald-600 text-white' : 'bg-emerald-100 text-emerald-800'" class="px-3 py-1 rounded-md text-xs font-medium">Verde</button>
+                        <button @click="filtroEstado = 'AMARILLO'; pagina = 1" :class="filtroEstado === 'AMARILLO' ? 'bg-amber-600 text-white' : 'bg-amber-100 text-amber-800'" class="px-3 py-1 rounded-md text-xs font-medium">Amarillo</button>
+                        <button @click="filtroEstado = 'ROJO'; pagina = 1" :class="filtroEstado === 'ROJO' ? 'bg-rose-600 text-white' : 'bg-rose-100 text-rose-800'" class="px-3 py-1 rounded-md text-xs font-medium">Rojo</button>
                     </div>
                 </div>
 
@@ -114,7 +126,7 @@
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-200">
-                            <template x-for="(row, idx) in resultadosFiltrados" :key="idx">
+                            <template x-for="(row, idx) in paginaFiltrada" :key="idx">
                                 <tr :class="{
                                     'bg-emerald-50/40 hover:bg-emerald-50': row.estado === 'VERDE',
                                     'bg-amber-50/40 hover:bg-amber-50': row.estado === 'AMARILLO',
@@ -133,12 +145,26 @@
                                     
                                     <!-- Cliente ERP o Campo de Asignación -->
                                     <td class="py-3 px-4">
-                                        <template x-if="row.codigo_cliente">
+                                        <!-- Amarillo con sugerencia: codigo editable para confirmar o corregir -->
+                                        <template x-if="row.estado === 'AMARILLO' && row.codigo_cliente && !row.alias_guardado">
+                                            <div>
+                                                <input type="text" x-model="row.codigo_editado" placeholder="Código ERP sugerido..."
+                                                       class="text-xs p-1.5 border border-amber-300 rounded w-full focus:outline-none focus:ring-1 focus:ring-amber-500 font-bold text-slate-800 bg-amber-50">
+                                                <div class="text-xs text-slate-500 truncate max-w-xs" x-text="row.razon_social"></div>
+                                                <div class="text-xs text-slate-400" x-show="row.total_establecimientos > 1"
+                                                     x-text="'· ' + row.total_establecimientos + ' establecimientos'"></div>
+                                            </div>
+                                        </template>
+                                        <!-- Confirmado o verde: solo lectura -->
+                                        <template x-if="(row.estado === 'VERDE' || (row.estado === 'AMARILLO' && row.alias_guardado)) && row.codigo_cliente">
                                             <div>
                                                 <span class="font-bold text-slate-800" x-text="row.codigo_cliente"></span>
+                                                <span class="text-xs text-slate-400" x-show="row.total_establecimientos > 1"
+                                                      x-text="'· ' + row.total_establecimientos + ' establecimientos'"></span>
                                                 <div class="text-xs text-slate-500 truncate max-w-xs" x-text="row.razon_social"></div>
                                             </div>
                                         </template>
+                                        <!-- Rojo sin cliente: campo para ingresar codigo -->
                                         <template x-if="!row.codigo_cliente">
                                             <input type="text" x-model="row.nuevoCodigoCliente" placeholder="Ingresar Código ERP..." 
                                                    class="text-xs p-1.5 border border-rose-300 rounded w-full focus:outline-none focus:ring-1 focus:ring-rose-500">
@@ -149,26 +175,40 @@
                                     <td class="py-3 px-4">
                                         <template x-if="row.facturas_sugeridas && row.facturas_sugeridas.length > 0">
                                             <div class="flex flex-wrap gap-1">
-                                                <template x-for="f in row.facturas_sugeridas" :key="f.factura">
+                                                <template x-for="f in row.facturas_sugeridas" :key="(f.codigo_cliente || '') + '-' + f.factura">
                                                     <span class="bg-white border border-slate-300 px-2 py-0.5 rounded text-xs text-slate-700 shadow-2xs"
-                                                          x-text="f.factura + ' ($' + f.monto + ')'"></span>
+                                                          x-text="(f.codigo_cliente ? '[' + f.codigo_cliente + '] ' : '') + f.factura + ' ($' + f.monto + ')'"></span>
                                                 </template>
                                             </div>
                                         </template>
                                         <template x-if="!row.facturas_sugeridas || row.facturas_sugeridas.length === 0">
                                             <span class="text-xs text-slate-400 italic">Sin factura directa</span>
                                         </template>
+                                        <!-- Metodo/etiqueta del matching (INCLUYE avisos de saldo anterior) -->
+                                        <div class="text-xs text-slate-400 mt-1" x-show="row.metodo_match" x-text="row.metodo_match" :title="row.metodo_match"></div>
                                     </td>
 
-                                    <!-- Botón de Aprendizaje Manual (Guardar Alias) -->
-                                    <td class="py-3 px-4 text-center">
-                                        <template x-if="row.estado === 'ROJO'">
-                                            <button @click="guardarAliasManual(row)" 
-                                                    class="bg-rose-600 hover:bg-rose-700 text-white text-xs px-2.5 py-1.5 rounded transition shadow-2xs">
+                                    <!-- Acciones: guardar/confirmar alias -->
+                                    <td class="py-3 px-4 text-center whitespace-nowrap align-middle min-w-[140px]">
+                                        <!-- Rojo sin alias guardado: ingresar codigo manualmente -->
+                                        <template x-if="row.estado === 'ROJO' && !row.alias_guardado">
+                                            <button @click="guardarAlias(row)" 
+                                                    class="bg-rose-600 hover:bg-rose-700 text-white text-xs px-2.5 py-1.5 rounded transition shadow-sm whitespace-nowrap">
                                                 💾 Guardar Alias
                                             </button>
                                         </template>
-                                        <template x-if="row.estado !== 'ROJO'">
+                                        <!-- Amarillo con sugerencia: confirmar o corregir el codigo -->
+                                        <template x-if="row.estado === 'AMARILLO' && row.codigo_cliente && !row.alias_guardado">
+                                            <button @click="guardarAlias(row)" 
+                                                    class="bg-amber-500 hover:bg-amber-600 text-white text-xs px-2.5 py-1.5 rounded transition shadow-sm font-semibold whitespace-nowrap">
+                                                💾 Confirmar alias
+                                            </button>
+                                        </template>
+                                        <!-- Ya guardado (vino de rojo o de amarillo) -->
+                                        <template x-if="(row.estado === 'ROJO' || row.estado === 'AMARILLO') && row.alias_guardado">
+                                            <span class="text-xs text-emerald-600 font-semibold">✓ Alias guardado</span>
+                                        </template>
+                                        <template x-if="row.estado === 'VERDE'">
                                             <span class="text-xs text-slate-400">✓ Resuelto</span>
                                         </template>
                                     </td>
@@ -176,6 +216,30 @@
                             </template>
                         </tbody>
                     </table>
+                </div>
+
+                <!-- Paginación -->
+                <div class="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3" x-show="resultadosFiltrados.length > 0">
+                    <div class="text-xs text-slate-600">
+                        Mostrando <span class="font-semibold" x-text="resultadoInicio"></span>–<span class="font-semibold" x-text="resultadoFin"></span>
+                        de <span class="font-semibold" x-text="resultadosFiltrados.length"></span> pagos
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <label class="text-xs text-slate-600">Por página</label>
+                        <select x-model.number="porPagina" @change="pagina = 1"
+                                class="text-xs border border-slate-300 rounded px-2 py-1 bg-white focus:outline-none focus:ring-1 focus:ring-blue-500">
+                            <option :value="25">25</option>
+                            <option :value="50">50</option>
+                            <option :value="100">100</option>
+                        </select>
+                    </div>
+                    <div class="flex items-center gap-1">
+                        <button @click="pagina = Math.max(1, pagina - 1)" :disabled="pagina <= 1"
+                                class="px-3 py-1 rounded text-xs font-medium bg-slate-200 text-slate-700 hover:bg-slate-300 disabled:opacity-40 disabled:cursor-not-allowed">« Anterior</button>
+                        <span class="text-xs text-slate-600 px-2" x-text="'Página ' + pagina + ' de ' + totalPaginas"></span>
+                        <button @click="pagina = Math.min(totalPaginas, pagina + 1)" :disabled="pagina >= totalPaginas"
+                                class="px-3 py-1 rounded text-xs font-medium bg-slate-200 text-slate-700 hover:bg-slate-300 disabled:opacity-40 disabled:cursor-not-allowed">Siguiente »</button>
+                    </div>
                 </div>
             </div>
         </template>
@@ -185,12 +249,15 @@
     <!-- Lógica de Alpine.js para la interactividad -->
     <script>
         function conciliadorApp() {
-            return {
-                bancoFile: null,
-                erpFile: null,
-                loading: false,
-                resultados: [],
-                filtroEstado: 'TODOS',
+        return {
+            bancoFile: null,
+            erpFile: null,
+            bancoNombre: 'Davivienda',
+            loading: false,
+            resultados: [],
+            filtroEstado: 'TODOS',
+            pagina: 1,
+            porPagina: 25,
 
                 async procesarArchivos() {
                     if (!this.bancoFile || !this.erpFile) {
@@ -202,7 +269,7 @@
                     let formData = new FormData();
                     formData.append("file_banco", this.bancoFile);
                     formData.append("file_erp", this.erpFile);
-                    formData.append("banco_nombre", "Davivienda");
+                    formData.append("banco_nombre", this.bancoNombre);
 
                     try {
                         let response = await fetch('/api/procesar', {
@@ -212,7 +279,15 @@
 
                         let res = await response.json();
                         if (res.status === 'success') {
-                            this.resultados = res.data;
+                            // Campos locales para el flujo de alias
+                            this.resultados = res.data.map(r => ({
+                                ...r,
+                                codigo_editado: r.codigo_cliente || '',
+                                nuevoCodigoCliente: '',
+                                codigo_sugerido: r.codigo_cliente || '',
+                                alias_guardado: false
+                            }));
+                            this.pagina = 1;
                         } else {
                             alert("Error al procesar: " + res.message);
                         }
@@ -233,14 +308,38 @@
                     return this.resultados.filter(r => r.estado === this.filtroEstado);
                 },
 
-                async guardarAliasManual(row) {
-                    if (!row.nuevoCodigoCliente) {
+                get totalPaginas() {
+                    return Math.max(1, Math.ceil(this.resultadosFiltrados.length / this.porPagina));
+                },
+
+                get paginaFiltrada() {
+                    const inicio = (this.pagina - 1) * this.porPagina;
+                    return this.resultadosFiltrados.slice(inicio, inicio + this.porPagina);
+                },
+
+                get resultadoInicio() {
+                    if (this.resultadosFiltrados.length === 0) return 0;
+                    return (this.pagina - 1) * this.porPagina + 1;
+                },
+
+                get resultadoFin() {
+                    return Math.min(this.pagina * this.porPagina, this.resultadosFiltrados.length);
+                },
+
+                async guardarAlias(row) {
+                    // Amarillo: usa el codigo sugerido (editable); Rojo: el que escribio el usuario
+                    const codigo = (row.estado === 'AMARILLO'
+                        ? (row.codigo_editado || '')
+                        : (row.nuevoCodigoCliente || '')
+                    ).trim();
+
+                    if (!codigo) {
                         alert("Escribe el Código de Cliente del ERP antes de guardar el alias.");
                         return;
                     }
 
                     let formData = new FormData();
-                    formData.append("codigo_cliente", row.nuevoCodigoCliente.trim());
+                    formData.append("codigo_cliente", codigo);
                     formData.append("alias_bancario", row.depositante_original);
 
                     try {
@@ -250,10 +349,19 @@
                         });
                         let res = await response.json();
 
-                        if (res.status === 'success') {
-                            alert("Alias guardado. La próxima vez se reconocerá automáticamente.");
-                            row.codigo_cliente = row.nuevoCodigoCliente;
-                            row.estado = 'AMARILLO'; // Actualiza el estado visualmente
+                        if (res.status === 'success' || res.status === 'info') {
+                            alert(res.message);
+                            row.codigo_cliente = codigo;
+                            row.alias_guardado = true;
+                            // Si el usuario corrigio el codigo, la razon social
+                            // mostrada ya no aplica al nuevo cliente
+                            if (codigo !== row.codigo_sugerido) {
+                                row.razon_social = '';
+                            }
+                            // Un rojo con alias guardado queda como amarillo (asignado, a revisar)
+                            if (row.estado === 'ROJO') {
+                                row.estado = 'AMARILLO';
+                            }
                         } else {
                             alert(res.message);
                         }

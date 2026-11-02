@@ -55,6 +55,7 @@ def parse_erp_facturas(file_path: str) -> List[Dict]:
     col_numero = _buscar_columna(df, "numero de factura")
     col_cliente = _buscar_columna(df, "codigo de cliente")
     col_razon = _buscar_columna(df, "razon social")
+    col_establecimiento = _buscar_columna(df, "establecimiento")
     col_periodo = _buscar_columna(df, "periodo de servicio")
     col_fecha = _buscar_columna(df, "fecha")
     col_saldo = _buscar_columna(df, "saldo")
@@ -88,6 +89,7 @@ def parse_erp_facturas(file_path: str) -> List[Dict]:
             "numero_factura": str(row.get(col_numero, "")).strip() if col_numero else "",
             "codigo_cliente": str(row.get(col_cliente, "")).strip() if col_cliente else "",
             "razon_social": str(row.get(col_razon, "")).strip() if col_razon else "",
+            "nombre_establecimiento": str(row.get(col_establecimiento, "")).strip() if col_establecimiento else "",
             "periodo": str(row.get(col_periodo, "")).strip() if col_periodo else "",
             "fecha_emision": str(row.get(col_fecha, "")).strip() if col_fecha else "",
             "total_factura": round(float(row.get(col_total, 0.0)), 2),

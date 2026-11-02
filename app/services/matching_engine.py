@@ -1,19 +1,25 @@
 """
-Motor de conciliacion por montos.
+Motor de conciliacion.
 
-Optimizado para miles de facturas pendientes y cientos de movimientos:
-- 1 factura: lookup O(1) en un dict de saldos.
-- 2 facturas: por cada factura, se busca (monto - saldo) en el dict -> O(n).
-- 3 facturas (tope): meet-in-the-middle con un dict de sumas de pares
-  construido UNA SOLA VEZ por cliente y cacheado -> O(n) por consulta.
-
-Esto elimina la explosion combinatoria de itertools.combinations que
-provocaba que el procesamiento se viera ralentizado.
+Dos motores complementarios:
+- Por NOMBRE: indice invertido de palabras con peso por rareza (df) para
+  exigir >= MIN_PALABRAS_COINCIDENTES palabras y cobertura minima, en vez
+  de aceptar con una sola palabra compartida.
+- Por MONTO: 1 factura O(1), 2 facturas O(n), 3 facturas meet-in-the-middle
+  O(n) con cache de pares (sin explosion combinatoria).
 """
 
-from typing import List, Dict, Optional
+import math
+from typing import Dict, List, Optional, Set
 
-from app.config import TOLERANCIA_MONTO, MAX_FACTURAS_COMBO
+from app.config import (
+    TOLERANCIA_MONTO,
+    MAX_FACTURAS_COMBO,
+    MIN_PALABRAS_COINCIDENTES,
+    MIN_PALABRA_SIGNIFICATIVA,
+    COBERTURA_MINIMA,
+    MARGEN_AMBIGUEDAD_SCORE,
+)
 
 # Cache de sumas de pares por codigo de cliente: {cod_cliente: {(suma): factura}}
 _cache_pares: Dict[str, Dict[float, str]] = {}
@@ -45,27 +51,34 @@ def construir_indice_montos(facturas: List[Dict]) -> Dict[float, List[Dict]]:
     return indice
 
 
-def _obtener_cache_pares(cod_cliente: str, facturas_cliente: List[Dict]) -> Dict[float, str]:
+def _clave_factura(fac: Dict) -> str:
     """
-    Construye (y cachea) un dict de suma de PARES de facturas -> numero_factura
-    representativo de ese par. Se construye solo la primera vez que un cliente
-    necesita busqueda de 3 facturas.
+    Clave interna unica de una factura: "CODIGO|NUMERO".
+    Dos establecimientos del mismo grupo pueden repetir el numero de factura.
     """
-    if cod_cliente in _cache_pares:
-        return _cache_pares[cod_cliente]
+    return f"{fac.get('codigo_cliente', '')}|{fac['numero_factura']}"
+
+
+def _obtener_cache_pares(clave_cache: str, facturas_cliente: List[Dict]) -> Dict[float, str]:
+    """
+    Construye (y cachea) un dict de suma de PARES de facturas -> par de claves
+    internas "clave_i+clave_j". Se construye solo la primera vez que un
+    cliente/grupo necesita busqueda de 3 facturas.
+    """
+    if clave_cache in _cache_pares:
+        return _cache_pares[clave_cache]
 
     pares: Dict[float, str] = {}
     n = len(facturas_cliente)
     for i in range(n):
         si = _redondear(facturas_cliente[i]["saldo_pendiente"])
-        ni = facturas_cliente[i]["numero_factura"]
+        ki = _clave_factura(facturas_cliente[i])
         for j in range(i + 1, n):
             sj = _redondear(facturas_cliente[j]["saldo_pendiente"])
             suma = _redondear(si + sj)
-            # Guardamos el par como string "fac_i+fac_j" para poder reconstruirlo
-            pares.setdefault(suma, f"{ni}+{facturas_cliente[j]['numero_factura']}")
+            pares.setdefault(suma, f"{ki}+{_clave_factura(facturas_cliente[j])}")
 
-    _cache_pares[cod_cliente] = pares
+    _cache_pares[clave_cache] = pares
     return pares
 
 
@@ -74,35 +87,58 @@ def find_matching_facturas(
     monto_deposito: float,
     cod_cliente: str = "",
     tolerance: float = TOLERANCIA_MONTO,
+    excluidas: Optional[Set[str]] = None,
 ) -> Optional[List[Dict]]:
     """
     Busca 1 factura o una combinacion de 2 o 3 facturas cuya suma coincida
     con el monto del deposito (tolerancia de centavos).
 
-    Devuelve una lista de objetos {"factura": numero, "monto": saldo} para que
-    el frontend pueda mostrar correctamente el numero y el monto de cada factura
-    (antes devolvia solo strings y la UI mostraba "undefined").
+    facturas_cliente puede ser la UNION de facturas de varios establecimientos
+    (grupo por razon social): cada factura conserva su codigo_cliente y el
+    resultado lo devuelve por factura, de modo que un pago individual sigue
+    atribuyendose al establecimiento exacto.
+
+    excluidas: claves internas "CODIGO|NUMERO" de facturas ya consumidas por
+    depositos anteriores de la MISMA corrida (FACTURAS_UNA_SOLA_VEZ). Esas
+    facturas se omiten del pool, de modo que el siguiente deposito toma la
+    SIGUIENTE factura disponible del mismo monto.
     """
     if not facturas_cliente or monto_deposito <= 0:
         return None
 
-    # Index de saldos exactos -> factura (O(1) para el caso de 1 sola factura)
+    # Excluir facturas ya consumidas por depositos anteriores de la corrida
+    facturas_disponibles = facturas_cliente
+    if excluidas:
+        facturas_disponibles = [
+            f for f in facturas_cliente
+            if _clave_factura(f) not in excluidas
+        ]
+        if not facturas_disponibles:
+            return None
+
+    # Index de saldos exactos -> clave interna (O(1) para 1 sola factura)
     saldos_map: Dict[float, str] = {}
-    for fac in facturas_cliente:
+    for fac in facturas_disponibles:
         saldo = _redondear(fac["saldo_pendiente"])
         if saldo <= 0:
             continue
-        # Si hay empate de saldo, nos quedamos con el primero (FIFO por fecha
-        # se respeta ordenando antes, abajo).
-        saldos_map.setdefault(saldo, fac["numero_factura"])
+        saldos_map.setdefault(saldo, _clave_factura(fac))
 
-    def _armar_resultado(numeros: List[str]) -> List[Dict]:
-        # Reconstruye los montos a partir de los numeros de factura
-        by_num = {f["numero_factura"]: f for f in facturas_cliente}
-        return [
-            {"factura": num, "monto": _redondear(by_num[num]["saldo_pendiente"])}
-            for num in numeros
-        ]
+    def _armar_resultado(claves: List[str]) -> List[Dict]:
+        by_clave = {_clave_factura(f): f for f in facturas_disponibles}
+        resultado = []
+        for k in claves:
+            f = by_clave[k]
+            item = {
+                "factura": f["numero_factura"],
+                "monto": _redondear(f["saldo_pendiente"]),
+                "codigo_cliente": f.get("codigo_cliente", ""),
+            }
+            est = f.get("nombre_establecimiento", "")
+            if est:
+                item["establecimiento"] = est
+            resultado.append(item)
+        return resultado
 
     # --- NIVEL 1: 1 sola factura (O(1)) ---
     objetivo = _redondear(monto_deposito)
@@ -112,28 +148,169 @@ def find_matching_facturas(
     # --- NIVEL 2: combinacion de 2 facturas (O(n)) ---
     # Por cada factura f, buscamos si existe otra g tal que:
     # saldo_f + saldo_g == monto  =>  saldo_g == monto - saldo_f
-    for fac in facturas_cliente:
+    for fac in facturas_disponibles:
         saldo_f = _redondear(fac["saldo_pendiente"])
         if saldo_f <= 0 or saldo_f >= objetivo:
             continue
         complemento = _redondear(objetivo - saldo_f)
         if complemento in saldos_map:
-            num_g = saldos_map[complemento]
-            if num_g != fac["numero_factura"]:
-                return _armar_resultado([fac["numero_factura"], num_g])
+            k_g = saldos_map[complemento]
+            k_f = _clave_factura(fac)
+            if k_g != k_f:
+                return _armar_resultado([k_f, k_g])
 
     # --- NIVEL 3: combinacion de 3 facturas (meet-in-the-middle, O(n)) ---
-    if MAX_FACTURAS_COMBO >= 3 and len(facturas_cliente) >= 3:
-        pares_map = _obtener_cache_pares(cod_cliente or "_anon", facturas_cliente)
-        for fac in facturas_cliente:
+    if MAX_FACTURAS_COMBO >= 3 and len(facturas_disponibles) >= 3:
+        # El cache de pares esta construido sobre el pool COMPLETO del
+        # cliente: con exclusiones activas puede contener pares que ya no
+        # existen, por eso solo se usa cuando excluidas esta vacio.
+        if excluidas:
+            pares_map: Dict[float, str] = {}
+            n = len(facturas_disponibles)
+            for i in range(n):
+                si = _redondear(facturas_disponibles[i]["saldo_pendiente"])
+                ki = _clave_factura(facturas_disponibles[i])
+                for j in range(i + 1, n):
+                    sj = _redondear(facturas_disponibles[j]["saldo_pendiente"])
+                    suma = _redondear(si + sj)
+                    pares_map.setdefault(suma, f"{ki}+{_clave_factura(facturas_disponibles[j])}")
+        else:
+            pares_map = _obtener_cache_pares(cod_cliente or "_anon", facturas_cliente)
+        for fac in facturas_disponibles:
             saldo_f = _redondear(fac["saldo_pendiente"])
             if saldo_f <= 0 or saldo_f >= objetivo:
                 continue
             complemento = _redondear(objetivo - saldo_f)
             if complemento in pares_map:
-                par_str = pares_map[complemento]  # "fac_i+fac_j"
-                num_i, num_j = par_str.split("+")
-                if num_i != fac["numero_factura"] and num_j != fac["numero_factura"]:
-                    return _armar_resultado([fac["numero_factura"], num_i, num_j])
+                par_str = pares_map[complemento]  # "clave_i+clave_j"
+                k_i, k_j = par_str.split("+")
+                k_f = _clave_factura(fac)
+                if k_i != k_f and k_j != k_f:
+                    return _armar_resultado([k_f, k_i, k_j])
 
     return None
+
+
+def tokenizar(texto_limpio: str, stopwords: set) -> Set[str]:
+    """
+    Extrae tokens significativos de un texto ya limpiado (clean_text).
+    Filtra stopwords y tokens con digitos (referencias bancarias, numeros de
+    documento, etc.) que no aportan identidad de cliente.
+    """
+    tokens: Set[str] = set()
+    for p in texto_limpio.split():
+        if len(p) < 3 or p in stopwords:
+            continue
+        # Descartar tokens que contengan digitos (ej. "12345", "FAC123")
+        if any(ch.isdigit() for ch in p):
+            continue
+        tokens.add(p)
+    return tokens
+
+
+def construir_indice_palabras(
+    clientes_dict: Dict[str, Dict],
+    stopwords: set,
+) -> Dict[str, List[str]]:
+    """
+    Indice invertido palabra -> [codigo_cliente] construido UNA SOLA VEZ.
+    La longitud de cada lista es la frecuencia documental (df) de la palabra,
+    que se usa para ponderar su rareza en evaluar_nombre().
+    """
+    indice: Dict[str, List[str]] = {}
+    for cod, data in clientes_dict.items():
+        razon_limpia = data.get("razon_social_limpia", "")
+        if not razon_limpia:
+            continue
+        for palabra in tokenizar(razon_limpia, stopwords):
+            indice.setdefault(palabra, []).append(cod)
+    return indice
+
+
+def evaluar_nombre(
+    tokens_banco: Set[str],
+    indice_palabras: Dict[str, List[str]],
+    total_clientes: int,
+) -> Dict:
+    """
+    Evalua que tan bien explica un concepto bancario a los clientes del ERP.
+
+    Puntaje por cliente = suma de log(N/df) de cada palabra compartida:
+    una palabra que tienen pocos clientes (ej. "OFLET") pesa mucho mas que
+    un apellido comun (ej. "MARTINEZ").
+
+    Devuelve:
+      estado:    "FUERTE"   -> >= MIN_PALABRAS_COINCIDENTES palabras,
+                              cobertura >= COBERTURA_MINIMA y sin empate
+                              cercano; puede asignar por nombre solo.
+                 "DEBIL"    -> hay solapamiento pero no llega a fuerte;
+                               solo sirve como sugerencia o para cruzar
+                               con el monto.
+                 "AMBIGUO"  -> el mejor y el segundo estan separados por
+                               menos de MARGEN_AMBIGUEDAD_SCORE; jamas
+                               asigna por nombre, solo cruza con monto.
+                 "NINGUNO"  -> ninguna palabra del concepto esta en el ERP.
+      mejor_cod: codigo del mejor candidato (o None).
+      conteo:    palabras del concepto que comparte mejor_cod.
+      cobertura: conteo / total de palabras significativas del concepto.
+      candidatos: todos los codigos con solapamiento, mejor primero.
+      palabra_larga: True si alguna palabra compartida alcanza
+                     MIN_PALABRA_SIGNIFICATIVA (para sugerencias debiles).
+    """
+    resultado = {
+        "estado": "NINGUNO",
+        "mejor_cod": None,
+        "conteo": 0,
+        "cobertura": 0.0,
+        "ambiguo": False,
+        "candidatos": [],
+        "palabra_larga": False,
+    }
+    if not tokens_banco or not indice_palabras or total_clientes <= 0:
+        return resultado
+
+    scores: Dict[str, float] = {}
+    coincidentes: Dict[str, Set[str]] = {}
+    for tok in tokens_banco:
+        cods = indice_palabras.get(tok)
+        if not cods:
+            continue
+        df = len(cods)
+        peso = math.log(total_clientes / df) if df < total_clientes else 0.0
+        for cod in cods:
+            scores[cod] = scores.get(cod, 0.0) + peso
+            coincidentes.setdefault(cod, set()).add(tok)
+
+    if not scores:
+        return resultado
+
+    ranking = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+    mejor_cod, mejor_score = ranking[0]
+    segundo_score = ranking[1][1] if len(ranking) > 1 else None
+    ambiguo = (
+        segundo_score is not None
+        and (mejor_score - segundo_score) < MARGEN_AMBIGUEDAD_SCORE
+    )
+
+    tokens_mejor = coincidentes[mejor_cod]
+    conteo = len(tokens_mejor)
+    cobertura = conteo / len(tokens_banco)
+    palabra_larga = any(len(t) >= MIN_PALABRA_SIGNIFICATIVA for t in tokens_mejor)
+
+    if ambiguo:
+        estado = "AMBIGUO"
+    elif conteo >= MIN_PALABRAS_COINCIDENTES and cobertura >= COBERTURA_MINIMA:
+        estado = "FUERTE"
+    else:
+        estado = "DEBIL"
+
+    resultado.update({
+        "estado": estado,
+        "mejor_cod": mejor_cod,
+        "conteo": conteo,
+        "cobertura": cobertura,
+        "ambiguo": ambiguo,
+        "candidatos": [cod for cod, _ in ranking],
+        "palabra_larga": palabra_larga,
+    })
+    return resultado

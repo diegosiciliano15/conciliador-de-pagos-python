@@ -30,3 +30,7 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Notas personales
+Notes.docx
+Notes/

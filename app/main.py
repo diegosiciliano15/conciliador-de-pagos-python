@@ -1,24 +1,21 @@
 from fastapi import FastAPI, UploadFile, File, Form, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
-from rapidfuzz import fuzz, process
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy.orm import Session
+import hashlib
+import json
 import tempfile
 import os
 
-from app.database.models import init_db, SessionLocal, ClienteModel, AliasClienteModel
-from app.parsers.bank_davivienda import parse_davivienda
+from app.database.models import (
+    init_db, SessionLocal,
+    ClienteModel, AliasClienteModel,
+    ConciliacionModel, PagoConciliadoModel, DetalleFacturaModel,
+)
+from app.parsers.registry import parse_banco
 from app.parsers.erp_parser import parse_erp_facturas
 from app.services.normalizer import clean_text
-from app.services.matching_engine import find_matching_facturas, construir_indice_montos
-from app.config import (
-    FUZZ_CUTOFF,
-    MARGEN_AMBIGUEDAD,
-    MIN_PALABRA_SIGNIFICATIVA,
-    MIN_PALABRAS_COINCIDENTES,
-    STOPWORDS_BANCO,
-    STOPWORDS_CLIENTE,
-)
+from app.services.conciliador import conciliar
 
 app = FastAPI(title="Conciliador Bancario")
 
@@ -45,21 +42,74 @@ def get_db():
         db.close()
 
 
-def _tokenizar(texto_limpio: str, stopwords: set) -> set:
+def _hash_transaccion(fecha: str, referencia: str, monto: float) -> str:
+    """Hash estable de una transaccion para referencia/dedup."""
+    raw = f"{fecha}|{referencia}|{monto:.2f}"
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()
+
+
+def _guardar_conciliacion(
+    db: Session,
+    banco_nombre: str,
+    path_banco: str,
+    path_erp: str,
+    resultados: list,
+) -> None:
     """
-    Extrae tokens significativos de un texto ya limpiado (clean_text).
-    Filtra stopwords y tokens con digitos (referencias bancarias, numeros de
-    documento, etc.) que no aportan identidad de cliente.
+    Persiste los resultados de una corrida de conciliacion en SQLite.
+
+    Crea una fila en conciliaciones (cabecera + totales), un pago por
+    movimiento bancario, y una fila en detalle_facturas por cada factura
+    sugerida. El historial se acumula: cada procesamiento crea una
+    conciliacion nueva.
     """
-    tokens = set()
-    for p in texto_limpio.split():
-        if len(p) < 3 or p in stopwords:
-            continue
-        # Descartar tokens que contengan digitos (ej. "12345", "FAC123")
-        if any(ch.isdigit() for ch in p):
-            continue
-        tokens.add(p)
-    return tokens
+    # Totales por estado
+    total_verde = sum(1 for r in resultados if r["estado"] == "VERDE")
+    total_amarillo = sum(1 for r in resultados if r["estado"] == "AMARILLO")
+    total_rojo = sum(1 for r in resultados if r["estado"] == "ROJO")
+    total_monto = round(sum(r["monto"] for r in resultados), 2)
+
+    conciliacion = ConciliacionModel(
+        banco_nombre=banco_nombre,
+        archivo_banco=os.path.basename(path_banco),
+        archivo_erp=os.path.basename(path_erp),
+        total_procesado=total_monto,
+        total_verde=total_verde,
+        total_amarillo=total_amarillo,
+        total_rojo=total_rojo,
+    )
+    db.add(conciliacion)
+    db.flush()  # obtener conciliacion.id
+
+    for r in resultados:
+        pago = PagoConciliadoModel(
+            conciliacion_id=conciliacion.id,
+            codigo_cliente=r.get("codigo_cliente") or None,
+            fecha_transaccion=r.get("fecha", ""),
+            referencia_banco=r.get("referencia", ""),
+            depositante_banco=r.get("depositante_original", ""),
+            monto_depositado=round(float(r["monto"]), 2),
+            has_transaccion=_hash_transaccion(
+                r.get("fecha", ""), r.get("referencia", ""), r["monto"]
+            ),
+            estado=r["estado"],
+            metodo_match=r.get("metodo_match"),
+            facturas_sugeridas_json=(
+                json.dumps(r["facturas_sugeridas"], ensure_ascii=False)
+                if r.get("facturas_sugeridas") else None
+            ),
+        )
+        db.add(pago)
+        db.flush()  # obtener pago.id
+
+        for f in r.get("facturas_sugeridas", []):
+            db.add(DetalleFacturaModel(
+                pago_conciliado_id=pago.id,
+                numero_factura=f.get("factura", ""),
+                monto_aplicado=round(float(f.get("monto", 0.0)), 2),
+            ))
+
+    db.commit()
 
 
 # Servir la interfaz web principal
@@ -78,6 +128,8 @@ async def procesar_conciliacion(
 ):
     """
     Procesa los dos archivos subidos y realiza la coincidencia automatica.
+    La logica de matching vive en app/services/conciliador.py (compartida
+    con el script de evaluacion evaluar_matching.py).
     """
     # 1. Guardar archivos temporalmente para su lectura
     with tempfile.NamedTemporaryFile(delete=False, suffix=".xls") as tmp_banco:
@@ -89,208 +141,64 @@ async def procesar_conciliacion(
         path_erp = tmp_erp.name
 
     try:
-        # 2. Extraer datos con los parsers
-        movimientos = parse_davivienda(path_banco)
+        # 2. Extraer datos con los parsers (despacho por banco_nombre:
+        # Davivienda, Agricola, ... ver app/parsers/registry.py)
+        try:
+            movimientos = parse_banco(banco_nombre, path_banco)
+        except ValueError as e:
+            return JSONResponse(status_code=400, content={"status": "error", "message": str(e)})
         facturas = parse_erp_facturas(path_erp)
 
-        # 3. Registrar/Actualizar Clientes en SQLite a partir del ERP
-        clientes_dict = {}
-        for f in facturas:
-            cod = f['codigo_cliente']
-            if cod not in clientes_dict:
-                clientes_dict[cod] = {
-                    "razon_social": f['razon_social'],
-                    "razon_social_limpia": clean_text(f['razon_social']),
-                    "facturas": []
-                }
+        # 3. Cargar mapa de Alias desde SQLite
+        alias_db = db.query(AliasClienteModel).all()
+        alias_map = {a.alias_limpio: a.codigo_cliente for a in alias_db}
 
-        # Batch: un solo query para saber que clientes ya existen (evita N+1)
-        codigos = list(clientes_dict.keys())
+        print(f"Total de facturas leídas del ERP: {len(facturas)}")
+
+        # 4. Matching (nombre fuerte -> monto -> cruce monto/débil -> débil).
+        # Los códigos que comparten razón social se manejan como un GRUPO
+        # (varios establecimientos del mismo titular).
+        resultados, grupos = conciliar(movimientos, facturas, alias_map)
+
+        total_codigos = sum(len(g["codigos"]) for g in grupos.values())
+        print(f"Total de grupos (razón social): {len(grupos)} | códigos: {total_codigos}")
+
+        # 5. Registrar/Actualizar Clientes en SQLite (una fila POR CODIGO,
+        # como hasta ahora: la tabla clientes es por codigo de establecimiento)
         existing_codes = set()
+        codigos = [cod for g in grupos.values() for cod in g["codigos"]]
         if codigos:
             rows = db.query(ClienteModel.codigo_cliente) \
                 .filter(ClienteModel.codigo_cliente.in_(codigos)).all()
             existing_codes = {r[0] for r in rows}
 
         nuevos_clientes = []
-        for cod, data in clientes_dict.items():
-            if cod not in existing_codes:
-                nuevos_clientes.append(ClienteModel(
-                    codigo_cliente=cod,
-                    razon_social=data["razon_social"],
-                    razon_social_limpia=data["razon_social_limpia"],
-                ))
+        for g in grupos.values():
+            for cod in g["codigos"]:
+                if cod not in existing_codes:
+                    nuevos_clientes.append(ClienteModel(
+                        codigo_cliente=cod,
+                        razon_social=g["razon_social"],
+                        razon_social_limpia=g["razon_social_limpia"],
+                    ))
         if nuevos_clientes:
             db.bulk_save_objects(nuevos_clientes)
             db.commit()
 
-        # Agrupar facturas pendientes por cliente
-        for f in facturas:
-            clientes_dict[f['codigo_cliente']]["facturas"].append(f)
+        for r in resultados:
+            r["banco"] = banco_nombre
 
-        # 4. Cargar mapa de Alias desde SQLite
-        alias_db = db.query(AliasClienteModel).all()
-        alias_map = {a.alias_limpio: a.codigo_cliente for a in alias_db}
-
-        print(f"Total de facturas leídas del ERP: {len(facturas)}")
-        print(f"Total de clientes únicos en clientes_dict: {len(clientes_dict)}")
-
-        # 5. Algoritmo de Coincidencia Optimizado
-        resultados = []
-
-        # PASO PREVIO A: Índice invertido de palabras clave de los clientes
-        # (Ocurre UNA SOLA VEZ). Mapea cada palabra única -> lista de códigos.
-        indice_palabras = {}
-        for cod, data in clientes_dict.items():
-            razon_limpia = data.get('razon_social_limpia', '')
-            if not razon_limpia:
-                continue
-            palabras = _tokenizar(razon_limpia, STOPWORDS_CLIENTE)
-            for palabra in palabras:
-                indice_palabras.setdefault(palabra, []).append(cod)
-
-        # PASO PREVIO B: Lista de razones sociales limpias para RapidFuzz.
-        # Se usa solo en el NIVEL 2b para los pocos movimientos que no
-        # matchearon por alias ni por indice de palabras.
-        razones_limpias = []
-        codigos_por_razon = []
-        for cod, data in clientes_dict.items():
-            r = data.get('razon_social_limpia', '')
-            if r:
-                razones_limpias.append(r)
-                codigos_por_razon.append(cod)
-
-        # PASO PREVIO C: Índice global de montos exactos -> [(cod_cliente, factura)]
-        # Permite resolver "DEPOSITO MANUAL" u otros conceptos sin nombre en O(1),
-        # sin escanear toda la cartera por cada movimiento.
-        indice_montos_global = construir_indice_montos(facturas)
-
-        # Procesar movimientos del banco
-        for mov in movimientos:
-            concepto_orig = mov['concepto_original']
-            concepto_limpio = clean_text(concepto_orig)
-            monto = mov['monto_abono']
-
-            cod_cliente_detectado = None
-            metodo_match = None
-            facturas_sugeridas = []
-            estado_semaforo = "ROJO"
-
-            # NIVEL 1: Búsqueda exacta por Alias guardado
-            if concepto_limpio in alias_map:
-                cod_cliente_detectado = alias_map[concepto_limpio]
-                metodo_match = "ALIAS"
-
-            # NIVEL 2: Índice invertido de palabras (O(palabras del concepto))
-            if not cod_cliente_detectado:
-                palabras_banco = _tokenizar(concepto_limpio, STOPWORDS_BANCO)
-
-                conteo_clientes = {}
-                for palabra in palabras_banco:
-                    if palabra in indice_palabras:
-                        for cod in indice_palabras[palabra]:
-                            conteo_clientes[cod] = conteo_clientes.get(cod, 0) + 1
-
-                if conteo_clientes:
-                    # Ordenar por conteo descendente
-                    ranking = sorted(conteo_clientes.items(), key=lambda kv: kv[1], reverse=True)
-                    mejor_cod, mejor_conteo = ranking[0]
-
-                    # Guardia de ambigüedad: si hay empate con otro cliente,
-                    # no se asigna (priorizamos precisión sobre recall).
-                    es_ambiguo = (
-                        len(ranking) > 1 and ranking[1][1] == mejor_conteo
-                    )
-
-                    # Regla de aceptación:
-                    # - >= MIN_PALABRAS_COINCIDENTES palabras coincidentes, O
-                    # - 1 sola palabra pero suficientemente larga (>= MIN_PALABRA_SIGNIFICATIVA)
-                    palabras_largas = [
-                        p for p in palabras_banco
-                        if p in indice_palabras and len(p) >= MIN_PALABRA_SIGNIFICATIVA
-                    ]
-                    acepta_por_larga = any(
-                        mejor_cod in indice_palabras[p] for p in palabras_largas
-                    )
-                    acepta_por_cantidad = mejor_conteo >= MIN_PALABRAS_COINCIDENTES
-
-                    if not es_ambiguo and (acepta_por_larga or acepta_por_cantidad):
-                        cod_cliente_detectado = mejor_cod
-                        metodo_match = f"INDEX_MATCH ({mejor_conteo} palabras)"
-
-            # NIVEL 2b: RapidFuzz token_set_ratio (solo si el índice falló)
-            # Umbral alto (80) + margen sobre el 2do mejor para priorizar precisión.
-            # Guardia extra: el concepto bancario debe contener al menos 1 token
-            # significativo tras quitar stopwords/numeros. Esto evita falsos
-            # positivos genericos como "SERVICIOS" -> "SERVICIOS GENERALES".
-            if not cod_cliente_detectado and razones_limpias:
-                tokens_banco_significativos = _tokenizar(concepto_limpio, STOPWORDS_BANCO)
-                if tokens_banco_significativos:
-                    matches = process.extract(
-                        concepto_limpio,
-                        razones_limpias,
-                        scorer=fuzz.token_set_ratio,
-                        score_cutoff=FUZZ_CUTOFF,
-                        limit=2,
-                    )
-                    if matches:
-                        (_, score1, idx1) = matches[0]
-                        score2 = matches[1][1] if len(matches) > 1 else 0
-                        # Rechazar si es ambiguo (muy pegado al segundo mejor)
-                        if (score1 - score2) >= MARGEN_AMBIGUEDAD:
-                            cod_cliente_detectado = codigos_por_razon[idx1]
-                            metodo_match = f"FUZZY ({score1:.0f}%)"
-
-            # NIVEL 3: Búsqueda Global por Monto Exacto (O(1) via índice)
-            # Para depósitos sin nombre ("DEPOSITO MANUAL") u otros.
-            if not cod_cliente_detectado and monto > 0:
-                candidatos = indice_montos_global.get(round(float(monto), 2), [])
-                # Solo aceptar si hay UN ÚNICO candidato global.
-                # Si varios clientes tienen facturas con ese mismo monto,
-                # es ambiguo -> se deja ROJO (precisión > recall).
-                if len(candidatos) == 1:
-                    unico = candidatos[0]
-                    cod_cliente_detectado = unico["codigo_cliente"]
-                    facturas_sugeridas = [{
-                        "factura": unico["numero_factura"],
-                        "monto": unico["saldo"],
-                    }]
-                    metodo_match = "MONTO_EXACTO_GLOBAL"
-                    estado_semaforo = "VERDE"
-                elif len(candidatos) > 1:
-                    metodo_match = "MONTO_AMBIGUO"
-                    # No se asigna cliente; queda ROJO para revisión manual.
-
-            # Evaluación final: si ya tenemos cliente, buscar facturas por monto
-            if cod_cliente_detectado and cod_cliente_detectado in clientes_dict:
-                facs_cliente = clientes_dict[cod_cliente_detectado]["facturas"]
-
-                if not facturas_sugeridas:
-                    coincidencias = find_matching_facturas(
-                        facs_cliente, monto, cod_cliente=cod_cliente_detectado
-                    )
-                    if coincidencias:
-                        facturas_sugeridas = coincidencias
-                        estado_semaforo = "VERDE"
-                    else:
-                        # Cliente hallado pero el monto no cuadra con ninguna
-                        # factura ni combinación -> requiere revisión.
-                        estado_semaforo = "AMARILLO"
-                else:
-                    estado_semaforo = "VERDE"
-
-            resultados.append({
-                "banco": banco_nombre,
-                "fecha": mov['fecha'],
-                "referencia": mov['referencia'],
-                "depositante_original": concepto_orig,
-                "monto": monto,
-                "codigo_cliente": cod_cliente_detectado,
-                "razon_social": clientes_dict[cod_cliente_detectado]["razon_social"] if cod_cliente_detectado and cod_cliente_detectado in clientes_dict else "",
-                "facturas_sugeridas": facturas_sugeridas,
-                "estado": estado_semaforo,
-                "metodo_match": metodo_match
-            })
+        # 6. Persistir el resultado de la conciliacion en SQLite.
+        #    Se guarda SIEMPRE una corrida nueva (historial completo):
+        #    - ConciliacionModel: cabecera con totales por estado
+        #    - PagoConciliadoModel: un registro por movimiento bancario
+        #    - DetalleFacturaModel: una fila por factura sugerida
+        try:
+            _guardar_conciliacion(db, banco_nombre, path_banco, path_erp, resultados)
+        except Exception as e:
+            # No fallar el endpoint por un error de persistencia;
+            # el matching ya esta calculado y se devuelve igual.
+            print(f"Advertencia: no se pudo guardar la conciliacion: {e}")
 
         return {"status": "success", "total_movimientos": len(resultados), "data": resultados}
 
@@ -306,23 +214,54 @@ def guardar_alias(
     db: Session = Depends(get_db)
 ):
     """
-    Guarda un nuevo alias asignado manualmente para aprendizaje futuro.
+    Guarda o actualiza un alias asignado manualmente para aprendizaje futuro.
+
+    - Valida que el codigo exista en la tabla clientes (se carga en cada
+      procesamiento del ERP) para evitar alias con codigos inexistentes.
+    - Si el alias ya existe con OTRO codigo, lo actualiza (permite corregir
+      una confirmacion erronea desde la interfaz).
+    - Si el alias ya existe con el MISMO codigo, responde status "info".
     """
+    codigo_cliente = codigo_cliente.strip()
     alias_limpio = clean_text(alias_bancario)
 
-    # Verificar si ya existe
+    if not codigo_cliente or not alias_limpio:
+        return {"status": "error", "message": "El codigo de cliente o el alias estan vacios."}
+
+    existe_cliente = db.query(ClienteModel.codigo_cliente).filter(
+        ClienteModel.codigo_cliente == codigo_cliente
+    ).first()
+    if not existe_cliente:
+        return {
+            "status": "error",
+            "message": (
+                f"El codigo '{codigo_cliente}' no existe en el ERP. "
+                "Procesa los archivos primero o verifica el codigo."
+            ),
+        }
+
     existente = db.query(AliasClienteModel).filter(
         AliasClienteModel.alias_limpio == alias_limpio
     ).first()
+
     if not existente:
-        nuevo_alias = AliasClienteModel(
+        db.add(AliasClienteModel(
             codigo_cliente=codigo_cliente,
             alias_bancario=alias_bancario,
             alias_limpio=alias_limpio,
             origen="MANUAL"
-        )
-        db.add(nuevo_alias)
+        ))
         db.commit()
         return {"status": "success", "message": "Alias guardado correctamente."}
 
-    return {"status": "info", "message": "El alias ya existia en la base de datos."}
+    if existente.codigo_cliente == codigo_cliente:
+        return {"status": "info", "message": "El alias ya existia con ese codigo de cliente."}
+
+    codigo_anterior = existente.codigo_cliente
+    existente.codigo_cliente = codigo_cliente
+    existente.alias_bancario = alias_bancario
+    db.commit()
+    return {
+        "status": "success",
+        "message": f"Alias actualizado: {codigo_anterior} -> {codigo_cliente}.",
+    }
