@@ -220,9 +220,15 @@
 
                 <!-- Paginación -->
                 <div class="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3" x-show="resultadosFiltrados.length > 0">
-                    <div class="text-xs text-slate-600">
-                        Mostrando <span class="font-semibold" x-text="resultadoInicio"></span>–<span class="font-semibold" x-text="resultadoFin"></span>
-                        de <span class="font-semibold" x-text="resultadosFiltrados.length"></span> pagos
+                    <div class="flex items-center gap-3">
+                        <div class="text-xs text-slate-600">
+                            Mostrando <span class="font-semibold" x-text="resultadoInicio"></span>–<span class="font-semibold" x-text="resultadoFin"></span>
+                            de <span class="font-semibold" x-text="resultadosFiltrados.length"></span> pagos
+                        </div>
+                        <button @click="descargarExcel()"
+                                class="px-3 py-1 rounded text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm">
+                            📥 Descargar Excel
+                        </button>
                     </div>
                     <div class="flex items-center gap-2">
                         <label class="text-xs text-slate-600">Por página</label>
@@ -324,6 +330,11 @@
 
                 get resultadoFin() {
                     return Math.min(this.pagina * this.porPagina, this.resultadosFiltrados.length);
+                },
+
+                descargarExcel() {
+                    // Descarga el Excel de la ultima conciliacion guardada
+                    window.location.href = '/api/exportar/excel';
                 },
 
                 async guardarAlias(row) {

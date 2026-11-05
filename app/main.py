@@ -1,7 +1,8 @@
-from fastapi import FastAPI, UploadFile, File, Form, Depends
+from fastapi import FastAPI, UploadFile, File, Form, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
+from sqlalchemy import text
 import hashlib
 import json
 import tempfile
@@ -16,6 +17,7 @@ from app.parsers.registry import parse_banco
 from app.parsers.erp_parser import parse_erp_facturas
 from app.services.normalizer import clean_text
 from app.services.conciliador import conciliar
+from app.services.exporter import exportar_excel, nombre_archivo
 
 app = FastAPI(title="Conciliador Bancario")
 
@@ -265,3 +267,50 @@ def guardar_alias(
         "status": "success",
         "message": f"Alias actualizado: {codigo_anterior} -> {codigo_cliente}.",
     }
+
+
+@app.get("/api/exportar/excel")
+def exportar_excel_endpoint(
+    conciliacion_id: int = None,
+    db: Session = Depends(get_db),
+):
+    """
+    Descarga un .xlsx con los pagos de una conciliacion.
+
+    - conciliacion_id opcional: si no se pasa, usa la mas reciente.
+    - Incluye todos los estados (VERDE/AMARILLO/ROJO) con sus facturas.
+    - Devuelve el archivo como descarga (attachment).
+    """
+    # Resolver conciliacion (ultima si no se especifica)
+    if conciliacion_id is None:
+        row = db.execute(text(
+            "SELECT id, banco_nombre, fecha_proceso FROM conciliaciones "
+            "ORDER BY id DESC LIMIT 1"
+        )).first()
+        if row is None:
+            raise HTTPException(status_code=404, detail="No hay conciliaciones registradas.")
+        conciliacion_id, banco_nombre, fecha_proceso = row[0], row[1], str(row[2])
+    else:
+        row = db.execute(text(
+            "SELECT banco_nombre, fecha_proceso FROM conciliaciones WHERE id = :cid"
+        ), {"cid": conciliacion_id}).first()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Conciliacion {conciliacion_id} no encontrada.")
+        banco_nombre, fecha_proceso = row[0], str(row[1])
+
+    # Generar Excel
+    try:
+        contenido = exportar_excel(db, conciliacion_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+    nombre = nombre_archivo({
+        "banco_nombre": banco_nombre,
+        "fecha_proceso": fecha_proceso,
+    })
+
+    return StreamingResponse(
+        iter([contenido]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
+    )
