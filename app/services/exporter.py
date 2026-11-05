@@ -3,7 +3,7 @@ Exportacion de resultados de conciliacion a Excel.
 
 Genera un .xlsx con los pagos de una corrida de conciliacion usando
 openpyxl. Columnas: Fecha, Banco, Referencia, Codigo Cliente,
-Razon Social, Facturas, Monto, Estado.
+Razon Social, Concepto Banco, Facturas, Monto, Estado.
 """
 
 from io import BytesIO
@@ -22,8 +22,9 @@ COLUMNAS = [
     ("Referencia", "referencia_banco", 16),
     ("Codigo Cliente", "codigo_cliente", 16),
     ("Razon Social", "razon_social", 40),
+    ("Concepto Banco", "depositante_banco", 42),
     ("Facturas", "facturas", 35),
-    ("Monto", "monto_depositado", 12),
+    ("Monto", "monto_depositante", 12),
     ("Estado", "estado", 12),
 ]
 
@@ -41,6 +42,7 @@ def exportar_excel(db: Session, conciliacion_id: Optional[int] = None) -> bytes:
 
     - conciliacion_id: si es None, usa la conciliacion mas reciente.
     - Incluye TODOS los estados (VERDE, AMARILLO, ROJO).
+    - 'Concepto Banco' siempre esta lleno (viene del archivo bancario).
     - Los ROJO quedan con Codigo/Razon Social/Facturas vacios.
     - Devuelve los bytes del archivo .xlsx.
     """
@@ -62,6 +64,7 @@ def exportar_excel(db: Session, conciliacion_id: Optional[int] = None) -> bytes:
             p.referencia_banco,
             p.codigo_cliente,
             COALESCE(cl.razon_social, '') AS razon_social,
+            COALESCE(p.depositante_banco, '') AS depositante_banco,
             COALESCE(GROUP_CONCAT(d.numero_factura, ', '), '') AS facturas,
             p.monto_depositado,
             p.estado
