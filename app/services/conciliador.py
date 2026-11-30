@@ -67,6 +67,7 @@ from app.services.matching_engine import (
     evaluar_nombre,
     find_matching_facturas,
     tokenizar,
+    _cache_pares,
 )
 from app.services.normalizer import clean_text
 
@@ -140,6 +141,11 @@ def conciliar(
     """
     alias_map = alias_map or {}
 
+    # Invalidar la cache de pares del motor: cada corrida puede traer un
+    # ERP distinto (mismos codigos, otros saldos). Sin este clear, los
+    # pares cacheados de la corrida anterior se reusarian (datos stale).
+    _cache_pares.clear()
+
     grupos = _construir_grupos(facturas)
     grupos_por_codigo: Dict[str, str] = {}
     for gid, g in grupos.items():
@@ -181,9 +187,12 @@ def conciliar(
     facturas_consumidas: set = set()
 
     for mov in movimientos:
-        concepto_orig = mov["concepto_original"]
+        # Entradas tolerantes: un movimiento incompleto no debe tumbar la
+        # corrida (KeyError/TypeError -> 500). Se normaliza a valores seguros.
+        concepto_orig = mov.get("concepto_original") or ""
         concepto_limpio = clean_text(concepto_orig)
-        monto = mov["monto_abono"]
+        raw_monto = mov.get("monto_abono")
+        monto = float(raw_monto) if isinstance(raw_monto, (int, float)) else 0.0
 
         gid_asignado = None
         cod_alias = None  # codigo concreto elegido via alias (si aplica)
@@ -246,6 +255,11 @@ def conciliar(
             cod = alias_map[concepto_limpio]
             gid = grupos_por_codigo.get(cod)
             if gid is not None:
+                # El alias tiene prioridad: si el NIVEL 0 habia asignado OTRO
+                # grupo con su factura, descartarla para no mezclar grupos.
+                if gid_asignado is not None and gid != gid_asignado:
+                    facturas_sugeridas = []
+                    forzar_revision = False
                 gid_asignado = gid
                 cod_alias = cod
                 metodo_match = "ALIAS"
@@ -400,8 +414,8 @@ def conciliar(
 
         resultados.append({
             "banco": "",
-            "fecha": mov["fecha"],
-            "referencia": mov["referencia"],
+            "fecha": mov.get("fecha", ""),
+            "referencia": mov.get("referencia", ""),
             "depositante_original": concepto_orig,
             "monto": monto,
             "codigo_cliente": codigo_fila,

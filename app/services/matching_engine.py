@@ -21,13 +21,24 @@ from app.config import (
     MARGEN_AMBIGUEDAD_SCORE,
 )
 
-# Cache de sumas de pares por codigo de cliente: {cod_cliente: {(suma): factura}}
-_cache_pares: Dict[str, Dict[float, str]] = {}
+# Cache de sumas de pares por codigo de cliente:
+# {cod_cliente: (huella_facturas, {suma: "clave_i+clave_j"})}
+# La huella evita reusar pares de una corrida anterior con montos distintos
+# (mismo codigo_cliente pero ERP nuevo -> datos stale).
+_cache_pares: Dict[str, tuple] = {}
 
 
 def _redondear(x: float) -> float:
     """Redondea a 2 decimales para usar como clave de dict de forma estable."""
     return round(float(x), 2)
+
+
+def _huella_facturas(facturas: List[Dict]) -> tuple:
+    """Huella ordenada de (clave_factura, saldo) para detectar cambios."""
+    return tuple(sorted(
+        (_clave_factura(f), _redondear(f["saldo_pendiente"]))
+        for f in facturas
+    ))
 
 
 def construir_indice_montos(facturas: List[Dict]) -> Dict[float, List[Dict]]:
@@ -64,9 +75,15 @@ def _obtener_cache_pares(clave_cache: str, facturas_cliente: List[Dict]) -> Dict
     Construye (y cachea) un dict de suma de PARES de facturas -> par de claves
     internas "clave_i+clave_j". Se construye solo la primera vez que un
     cliente/grupo necesita busqueda de 3 facturas.
+
+    La cache se invalida automaticamente si cambian los saldos/facturas
+    del cliente (huella), evitando resultados stale entre corridas con
+    un ERP distinto.
     """
-    if clave_cache in _cache_pares:
-        return _cache_pares[clave_cache]
+    huella = _huella_facturas(facturas_cliente)
+    entrada = _cache_pares.get(clave_cache)
+    if entrada is not None and entrada[0] == huella:
+        return entrada[1]
 
     pares: Dict[float, str] = {}
     n = len(facturas_cliente)
@@ -78,7 +95,7 @@ def _obtener_cache_pares(clave_cache: str, facturas_cliente: List[Dict]) -> Dict
             suma = _redondear(si + sj)
             pares.setdefault(suma, f"{ki}+{_clave_factura(facturas_cliente[j])}")
 
-    _cache_pares[clave_cache] = pares
+    _cache_pares[clave_cache] = (huella, pares)
     return pares
 
 

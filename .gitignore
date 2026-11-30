@@ -34,3 +34,8 @@ Thumbs.db
 # Notas personales
 Notes.docx
 Notes/
+
+# Tests / cobertura
+.pytest_cache/
+.coverage
+htmlcov/

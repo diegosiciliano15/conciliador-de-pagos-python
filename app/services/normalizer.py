@@ -13,8 +13,9 @@ def clean_text(text: str) -> str:
     #2. Corregir caracteres corruptos de bancos
     text = text.replace("Ã‘", "Ñ").replace("Ã¡", "Á").replace("Ã©", "É").replace("Ã­", "Í").replace("Ã³", "Ó").replace("Ãº", "Ú").replace("#", "Ñ")
     
-    #3. Remover acentos/tildes
-    replacements = (("Á", "A"), ("É", "E"), ("Í", "I"), ("Ó", "O"), ("Ú", "U"))
+    #3. Remover acentos/tildes y convertir ENYE a N (para que
+    # "MUÑOZ" del banco matchee con "MUNOZ" del ERP y viceversa)
+    replacements = (("Á", "A"), ("É", "E"), ("Í", "I"), ("Ó", "O"), ("Ú", "U"), ("Ñ", "N"))
     for a, b in replacements:
         text = text.replace(a, b)
         

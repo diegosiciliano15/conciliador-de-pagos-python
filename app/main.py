@@ -7,6 +7,7 @@ import hashlib
 import json
 import tempfile
 import os
+from pathlib import Path
 
 from app.database.models import (
     init_db, SessionLocal,
@@ -20,6 +21,9 @@ from app.services.conciliador import conciliar
 from app.services.exporter import exportar_excel, nombre_archivo
 
 app = FastAPI(title="Conciliador Bancario")
+
+# Ruta absoluta al template: funciona con cualquier CWD
+_INDEX_HTML = Path(__file__).resolve().parent / "templates" / "index.html"
 
 # Permitir peticiones desde la interfaz web local
 app.add_middleware(
@@ -117,8 +121,7 @@ def _guardar_conciliacion(
 # Servir la interfaz web principal
 @app.get("/", response_class=HTMLResponse)
 async def read_item():
-    with open("app/templates/index.html", "r", encoding="utf-8") as f:
-        return f.read()
+    return _INDEX_HTML.read_text(encoding="utf-8")
 
 
 @app.post("/api/procesar")
@@ -149,7 +152,20 @@ async def procesar_conciliacion(
             movimientos = parse_banco(banco_nombre, path_banco)
         except ValueError as e:
             return JSONResponse(status_code=400, content={"status": "error", "message": str(e)})
-        facturas = parse_erp_facturas(path_erp)
+        except Exception as e:
+            return JSONResponse(
+                status_code=400,
+                content={"status": "error", "message": f"Error leyendo el archivo del banco: {e}"},
+            )
+        try:
+            facturas = parse_erp_facturas(path_erp)
+        except ValueError as e:
+            return JSONResponse(status_code=400, content={"status": "error", "message": str(e)})
+        except Exception as e:
+            return JSONResponse(
+                status_code=400,
+                content={"status": "error", "message": f"Error leyendo el archivo ERP: {e}"},
+            )
 
         # 3. Cargar mapa de Alias desde SQLite
         alias_db = db.query(AliasClienteModel).all()
@@ -211,8 +227,8 @@ async def procesar_conciliacion(
 
 @app.post("/api/alias")
 def guardar_alias(
-    codigo_cliente: str = Form(...),
-    alias_bancario: str = Form(...),
+    codigo_cliente: str = Form(default=""),
+    alias_bancario: str = Form(default=""),
     db: Session = Depends(get_db)
 ):
     """
