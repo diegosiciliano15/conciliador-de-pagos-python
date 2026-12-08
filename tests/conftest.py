@@ -37,11 +37,9 @@ def test_db(tmp_path, monkeypatch):
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
     import app.database.models as models
-    import app.main as main_mod
 
     monkeypatch.setattr(models, "engine", engine)
     monkeypatch.setattr(models, "SessionLocal", SessionLocal)
-    monkeypatch.setattr(main_mod, "SessionLocal", SessionLocal)
 
     models.Base.metadata.create_all(bind=engine)
 
@@ -51,12 +49,19 @@ def test_db(tmp_path, monkeypatch):
 
 @pytest.fixture()
 def client(test_db):
-    """TestClient de FastAPI con la BD aislada del test."""
+    """TestClient de FastAPI con BD aislada y sesion de login activa."""
     from fastapi.testclient import TestClient
 
     from app.main import app
+    from app.settings import APP_PASSWORD, APP_USER
 
     with TestClient(app) as c:
+        # Login una vez: la cookie de sesion persiste en el TestClient
+        r = c.post(
+            "/login",
+            data={"username": APP_USER, "password": APP_PASSWORD},
+        )
+        assert r.status_code in (200, 303), f"login fallo: {r.status_code}"
         yield c
 
 

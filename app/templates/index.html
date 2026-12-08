@@ -19,7 +19,15 @@
             </svg>
             <h1 class="text-xl font-bold tracking-wide">Conciliación Bancaria Auxiliar</h1>
         </div>
-        <span class="text-xs bg-slate-800 px-3 py-1 rounded-full text-slate-400">MVP v1.0 - by Diego Siciliano- El Salvador</span>
+        <div class="flex items-center gap-3">
+            <span class="text-xs bg-slate-800 px-3 py-1 rounded-full text-slate-400">MVP v1.0 - by Diego Siciliano- El Salvador</span>
+            <form method="post" action="/logout">
+                <button type="submit"
+                        class="text-xs bg-slate-700 hover:bg-slate-600 text-slate-300 px-3 py-1 rounded-full transition">
+                    Salir
+                </button>
+            </form>
+        </div>
     </header>
 
     <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
@@ -283,6 +291,11 @@
                             body: formData
                         });
 
+                        if (response.status === 401) {
+                            window.location.href = '/login';
+                            return;
+                        }
+
                         let res = await response.json();
                         if (res.status === 'success') {
                             // Campos locales para el flujo de alias
@@ -358,6 +371,12 @@
                             method: 'POST',
                             body: formData
                         });
+
+                        if (response.status === 401) {
+                            window.location.href = '/login';
+                            return;
+                        }
+
                         let res = await response.json();
 
                         if (res.status === 'success' || res.status === 'info') {
