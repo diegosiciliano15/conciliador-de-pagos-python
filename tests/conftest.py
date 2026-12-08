@@ -5,8 +5,8 @@ Aislamiento de base de datos: cada test usa un SQLite temporal (tmp_path)
 parcheando engine/SessionLocal en app.database.models y app.main, de modo
 que nunca se toca conciliador.db real.
 
-Caché global: matching_engine._cache_pares se limpia en cada test para
-evitar fugas entre tests (y para poder detectar el bug de cache stale).
+La cache de pares del motor ya no es estado global (es local a cada
+corrida), asi que no necesita limpieza entre tests.
 """
 
 import os
@@ -58,16 +58,6 @@ def client(test_db):
 
     with TestClient(app) as c:
         yield c
-
-
-@pytest.fixture(autouse=True)
-def _limpiar_cache_pares():
-    """Limpia la cache global de pares antes/después de cada test."""
-    from app.services import matching_engine
-
-    matching_engine._cache_pares.clear()
-    yield
-    matching_engine._cache_pares.clear()
 
 
 # ---------------------------------------------------------------------------

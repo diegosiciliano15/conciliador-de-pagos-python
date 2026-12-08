@@ -1,6 +1,10 @@
-import pandas as pd
+import logging
 import unicodedata
 from typing import List, Dict, Optional
+
+import pandas as pd
+
+logger = logging.getLogger("conciliador.erp")
 
 
 def _sin_tildes(texto: str) -> str:
@@ -46,7 +50,7 @@ def parse_erp_facturas(file_path: str) -> List[Dict]:
     if header_index is not None:
         df.columns = [str(col).strip() for col in df.iloc[header_index].values]
         df = df.iloc[header_index + 1:].reset_index(drop=True)
-        print("Columnas encontradas en el ERP:", df.columns.tolist())
+        logger.info("Columnas encontradas en el ERP: %s", df.columns.tolist())
     else:
         # Si no lo encuentra por texto, asumimos por defecto la primera fila (0)
         df.columns = [str(col).strip() for col in df.columns]

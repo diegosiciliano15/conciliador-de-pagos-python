@@ -76,14 +76,14 @@ class TestRutaAbsolutaIndex:
 
 
 # ---------------------------------------------------------------------------
-# BUG 2/11 (corregido): cache de pares invalida entre corridas
+# BUG 2/11 (corregido): la cache de pares ya no es estado global
 # ---------------------------------------------------------------------------
-class TestCacheInvalidado:
-    def test_cache_stale_segunda_corrida(self):
-        from app.services import matching_engine
+class TestCachePorCorrida:
+    def test_huella_invalida_cache_entre_datos_distintos(self):
+        """Misma cache inyectada + facturas distintas -> se reconstruye."""
         from app.services.matching_engine import find_matching_facturas
 
-        matching_engine._cache_pares.clear()
+        cache = {}
 
         def fac(cod, num, saldo):
             return {
@@ -94,26 +94,64 @@ class TestCacheInvalidado:
 
         # Corrida 1: facturas de 60 -> cache con pares=120
         viejas = [fac("CX", "V1", 60.0), fac("CX", "V2", 60.0), fac("CX", "V3", 60.0)]
-        r1 = find_matching_facturas(viejas, 180.0, cod_cliente="CX")
+        r1 = find_matching_facturas(viejas, 180.0, cod_cliente="CX", cache_pares=cache)
         assert r1 is not None
-        assert "CX" in matching_engine._cache_pares
+        assert "CX" in cache
 
         # Corrida 2: ERP nuevo con montos distintos, MISMO codigo_cliente.
-        # La huella detecta el cambio y reconstruye el cache.
+        # La huella detecta el cambio y reconstruye la cache.
+        # (con la cache stale, 210-70=140 no estaria en {120} -> None)
         nuevas = [fac("CX", "N1", 70.0), fac("CX", "N2", 70.0), fac("CX", "N3", 70.0)]
-        r2 = find_matching_facturas(nuevas, 210.0, cod_cliente="CX")
+        r2 = find_matching_facturas(nuevas, 210.0, cod_cliente="CX", cache_pares=cache)
         assert r2 is not None, "70*3=210 debe matchear con facturas nuevas"
         assert len(r2) == 3
 
-    def test_conciliar_limpia_cache(self):
+    def test_sin_estado_global_en_el_modulo(self):
+        """Regresion: matching_engine no debe exponer _cache_pares global."""
         from app.services import matching_engine
+
+        assert not hasattr(matching_engine, "_cache_pares"), (
+            "La cache global regreso; debe ser local a la corrida"
+        )
+
+    def test_conciliar_usa_cache_local(self):
+        """conciliar() debe funcionar con su propia cache inyectada."""
         from app.services.conciliador import conciliar
 
-        matching_engine._cache_pares.clear()
-        matching_engine._cache_pares["STALE"] = ((), {999.0: "a+b"})
-
-        conciliar([], [])
-        assert "STALE" not in matching_engine._cache_pares
+        facturas = [{
+            "numero_factura": "F1",
+            "codigo_cliente": "C1",
+            "razon_social": "EMPRESA X",
+            "razon_social_limpia": "EMPRESA X",
+            "nombre_establecimiento": "",
+            "saldo_pendiente": 60.0,
+        }, {
+            "numero_factura": "F2",
+            "codigo_cliente": "C1",
+            "razon_social": "EMPRESA X",
+            "razon_social_limpia": "EMPRESA X",
+            "nombre_establecimiento": "",
+            "saldo_pendiente": 60.0,
+        }, {
+            "numero_factura": "F3",
+            "codigo_cliente": "C1",
+            "razon_social": "EMPRESA X",
+            "razon_social_limpia": "EMPRESA X",
+            "nombre_establecimiento": "",
+            "saldo_pendiente": 60.0,
+        }]
+        # El alias asigna el grupo; 180 = 60*3 fuerza el NIVEL 3 (pares),
+        # que es el unico camino que usa la cache de la corrida.
+        movs = [{
+            "banco": "Davivienda",
+            "fecha": "01/10/2026",
+            "referencia": "R1",
+            "concepto_original": "PAGO CLIENTE X",
+            "monto_abono": 180.0,
+        }]
+        res, _ = conciliar(movs, facturas, {"PAGO CLIENTE X": "C1"})
+        assert res[0]["estado"] == "VERDE"
+        assert len(res[0]["facturas_sugeridas"]) == 3
 
 
 # ---------------------------------------------------------------------------

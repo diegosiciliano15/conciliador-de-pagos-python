@@ -21,11 +21,11 @@ from app.config import (
     MARGEN_AMBIGUEDAD_SCORE,
 )
 
-# Cache de sumas de pares por codigo de cliente:
-# {cod_cliente: (huella_facturas, {suma: "clave_i+clave_j"})}
-# La huella evita reusar pares de una corrida anterior con montos distintos
-# (mismo codigo_cliente pero ERP nuevo -> datos stale).
-_cache_pares: Dict[str, tuple] = {}
+# La cache de pares YA NO es estado global: cada corrida de conciliacion
+# crea su propio dict (ver conciliar()) y lo inyecta via cache_pares.
+# Asi dos requests concurrentes no se pisan.
+
+CachePares = Dict[str, tuple]  # {cod_cliente: (huella_facturas, {suma: claves})}
 
 
 def _redondear(x: float) -> float:
@@ -70,32 +70,38 @@ def _clave_factura(fac: Dict) -> str:
     return f"{fac.get('codigo_cliente', '')}|{fac['numero_factura']}"
 
 
-def _obtener_cache_pares(clave_cache: str, facturas_cliente: List[Dict]) -> Dict[float, str]:
+def _construir_pares(pool: List[Dict]) -> Dict[float, str]:
+    """Suma de PARES de facturas -> "clave_i+clave_j" (sin cache)."""
+    pares: Dict[float, str] = {}
+    n = len(pool)
+    for i in range(n):
+        si = _redondear(pool[i]["saldo_pendiente"])
+        ki = _clave_factura(pool[i])
+        for j in range(i + 1, n):
+            sj = _redondear(pool[j]["saldo_pendiente"])
+            suma = _redondear(si + sj)
+            pares.setdefault(suma, f"{ki}+{_clave_factura(pool[j])}")
+    return pares
+
+
+def _obtener_cache_pares(
+    cache: CachePares, clave_cache: str, facturas_cliente: List[Dict]
+) -> Dict[float, str]:
     """
-    Construye (y cachea) un dict de suma de PARES de facturas -> par de claves
-    internas "clave_i+clave_j". Se construye solo la primera vez que un
-    cliente/grupo necesita busqueda de 3 facturas.
+    Construye (y cachea en `cache`, dict de la corrida) un dict de suma de
+    PARES de facturas -> par de claves internas "clave_i+clave_j".
 
     La cache se invalida automaticamente si cambian los saldos/facturas
     del cliente (huella), evitando resultados stale entre corridas con
     un ERP distinto.
     """
     huella = _huella_facturas(facturas_cliente)
-    entrada = _cache_pares.get(clave_cache)
+    entrada = cache.get(clave_cache)
     if entrada is not None and entrada[0] == huella:
         return entrada[1]
 
-    pares: Dict[float, str] = {}
-    n = len(facturas_cliente)
-    for i in range(n):
-        si = _redondear(facturas_cliente[i]["saldo_pendiente"])
-        ki = _clave_factura(facturas_cliente[i])
-        for j in range(i + 1, n):
-            sj = _redondear(facturas_cliente[j]["saldo_pendiente"])
-            suma = _redondear(si + sj)
-            pares.setdefault(suma, f"{ki}+{_clave_factura(facturas_cliente[j])}")
-
-    _cache_pares[clave_cache] = (huella, pares)
+    pares = _construir_pares(facturas_cliente)
+    cache[clave_cache] = (huella, pares)
     return pares
 
 
@@ -105,6 +111,7 @@ def find_matching_facturas(
     cod_cliente: str = "",
     tolerance: float = TOLERANCIA_MONTO,
     excluidas: Optional[Set[str]] = None,
+    cache_pares: Optional[CachePares] = None,
 ) -> Optional[List[Dict]]:
     """
     Busca 1 factura o una combinacion de 2 o 3 facturas cuya suma coincida
@@ -119,6 +126,9 @@ def find_matching_facturas(
     depositos anteriores de la MISMA corrida (FACTURAS_UNA_SOLA_VEZ). Esas
     facturas se omiten del pool, de modo que el siguiente deposito toma la
     SIGUIENTE factura disponible del mismo monto.
+
+    cache_pares: dict de cache de la corrida actual (lo crea conciliar()).
+    Si es None no se cachea (llamada aislada).
     """
     if not facturas_cliente or monto_deposito <= 0:
         return None
@@ -182,17 +192,13 @@ def find_matching_facturas(
         # cliente: con exclusiones activas puede contener pares que ya no
         # existen, por eso solo se usa cuando excluidas esta vacio.
         if excluidas:
-            pares_map: Dict[float, str] = {}
-            n = len(facturas_disponibles)
-            for i in range(n):
-                si = _redondear(facturas_disponibles[i]["saldo_pendiente"])
-                ki = _clave_factura(facturas_disponibles[i])
-                for j in range(i + 1, n):
-                    sj = _redondear(facturas_disponibles[j]["saldo_pendiente"])
-                    suma = _redondear(si + sj)
-                    pares_map.setdefault(suma, f"{ki}+{_clave_factura(facturas_disponibles[j])}")
+            pares_map = _construir_pares(facturas_disponibles)
+        elif cache_pares is not None:
+            pares_map = _obtener_cache_pares(
+                cache_pares, cod_cliente or "_anon", facturas_cliente
+            )
         else:
-            pares_map = _obtener_cache_pares(cod_cliente or "_anon", facturas_cliente)
+            pares_map = _construir_pares(facturas_cliente)
         for fac in facturas_disponibles:
             saldo_f = _redondear(fac["saldo_pendiente"])
             if saldo_f <= 0 or saldo_f >= objetivo:

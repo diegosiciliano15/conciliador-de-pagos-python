@@ -203,30 +203,35 @@ class TestFindMatching:
         assert find_matching_facturas(facturas, 100.0, excluidas={"C1|F1"}) is None
 
     def test_excluidas_no_usa_cache_pares(self):
-        """Con excluidas, el cache de pares NO debe usarse (stale)."""
-        from app.services import matching_engine
-
-        # Precargar cache con datos viejos (3 facturas de 60 -> pares=120)
-        matching_engine._cache_pares.clear()
+        """Con excluidas, la cache inyectada NO debe usarse (stale)."""
+        # Precargar la cache de la corrida con datos viejos (60*3 -> pares=120)
+        cache = {}
         viejas = [_fac("C1", "V1", 60.0), _fac("C1", "V2", 60.0), _fac("C1", "V3", 60.0)]
-        find_matching_facturas(viejas, 180.0, cod_cliente="C1")
-        assert "C1" in matching_engine._cache_pares
+        find_matching_facturas(viejas, 180.0, cod_cliente="C1", cache_pares=cache)
+        assert "C1" in cache
 
-        # Envenenar el cache (formato huella+pares): si se usara stale,
-        # 180-70=110 casaria y devolveria N1 (excluida). Debe devolver None.
-        matching_engine._cache_pares["C1"] = (("stale",), {110.0: "C1|N1+C1|N2"})
+        # Envenenar la cache (formato huella+pares): si se usara stale,
+        # 180-70=110 casaria y traria N1 (excluida). Debe devolver None.
+        cache["C1"] = (("stale",), {110.0: "C1|N1+C1|N2"})
         nuevas = [_fac("C1", "N1", 70.0), _fac("C1", "N2", 70.0), _fac("C1", "N3", 70.0)]
-        res = find_matching_facturas(nuevas, 180.0, cod_cliente="C1", excluidas={"C1|N1"})
+        res = find_matching_facturas(
+            nuevas, 180.0, cod_cliente="C1", excluidas={"C1|N1"}, cache_pares=cache
+        )
         assert res is None
 
     def test_cache_pares_se_construye(self):
-        """Sin excluidas, el cache se construye para cod_cliente."""
-        from app.services import matching_engine
-
-        matching_engine._cache_pares.clear()
+        """Sin excluidas, la cache inyectada se construye para cod_cliente."""
+        cache = {}
         facturas = [_fac("C1", "F1", 60.0), _fac("C1", "F2", 60.0), _fac("C1", "F3", 60.0)]
         # 180 = 60+60+60 -> fuerza NIVEL 3 (meet-in-the-middle) que usa cache
+        res = find_matching_facturas(facturas, 180.0, cod_cliente="C1", cache_pares=cache)
+        assert res is not None
+        assert len(res) == 3
+        assert "C1" in cache
+
+    def test_sin_cache_pares_funciona(self):
+        """Sin cache_pares (llamada aislada) el NIVEL 3 sigue funcionando."""
+        facturas = [_fac("C1", "F1", 60.0), _fac("C1", "F2", 60.0), _fac("C1", "F3", 60.0)]
         res = find_matching_facturas(facturas, 180.0, cod_cliente="C1")
         assert res is not None
         assert len(res) == 3
-        assert "C1" in matching_engine._cache_pares

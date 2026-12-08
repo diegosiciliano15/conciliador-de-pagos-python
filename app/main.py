@@ -1,13 +1,16 @@
+import hashlib
+import json
+import logging
+import tempfile
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI, UploadFile, File, Form, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import text
-import hashlib
-import json
-import tempfile
-import os
-from pathlib import Path
 
 from app.database.models import (
     init_db, SessionLocal,
@@ -19,25 +22,34 @@ from app.parsers.erp_parser import parse_erp_facturas
 from app.services.normalizer import clean_text
 from app.services.conciliador import conciliar
 from app.services.exporter import exportar_excel, nombre_archivo
+from app.settings import CORS_ORIGINS
 
-app = FastAPI(title="Conciliador Bancario")
+logger = logging.getLogger("conciliador")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(name)s %(levelname)s %(message)s",
+)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="Conciliador Bancario", lifespan=lifespan)
 
 # Ruta absoluta al template: funciona con cualquier CWD
 _INDEX_HTML = Path(__file__).resolve().parent / "templates" / "index.html"
 
-# Permitir peticiones desde la interfaz web local
+# Origenes permitidos para CORS (variable de entorno CORS_ORIGINS)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"]
 )
-
-
-@app.on_event("startup")
-def startup_event():
-    init_db()
 
 
 def get_db():
@@ -171,7 +183,7 @@ async def procesar_conciliacion(
         alias_db = db.query(AliasClienteModel).all()
         alias_map = {a.alias_limpio: a.codigo_cliente for a in alias_db}
 
-        print(f"Total de facturas leídas del ERP: {len(facturas)}")
+        logger.info("Total de facturas leidas del ERP: %d", len(facturas))
 
         # 4. Matching (nombre fuerte -> monto -> cruce monto/débil -> débil).
         # Los códigos que comparten razón social se manejan como un GRUPO
@@ -179,7 +191,10 @@ async def procesar_conciliacion(
         resultados, grupos = conciliar(movimientos, facturas, alias_map)
 
         total_codigos = sum(len(g["codigos"]) for g in grupos.values())
-        print(f"Total de grupos (razón social): {len(grupos)} | códigos: {total_codigos}")
+        logger.info(
+            "Total de grupos (razon social): %d | codigos: %d",
+            len(grupos), total_codigos,
+        )
 
         # 5. Registrar/Actualizar Clientes en SQLite (una fila POR CODIGO,
         # como hasta ahora: la tabla clientes es por codigo de establecimiento)
@@ -216,7 +231,7 @@ async def procesar_conciliacion(
         except Exception as e:
             # No fallar el endpoint por un error de persistencia;
             # el matching ya esta calculado y se devuelve igual.
-            print(f"Advertencia: no se pudo guardar la conciliacion: {e}")
+            logger.warning("No se pudo guardar la conciliacion: %s", e)
 
         return {"status": "success", "total_movimientos": len(resultados), "data": resultados}
 

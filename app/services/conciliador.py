@@ -67,7 +67,6 @@ from app.services.matching_engine import (
     evaluar_nombre,
     find_matching_facturas,
     tokenizar,
-    _cache_pares,
 )
 from app.services.normalizer import clean_text
 
@@ -141,10 +140,9 @@ def conciliar(
     """
     alias_map = alias_map or {}
 
-    # Invalidar la cache de pares del motor: cada corrida puede traer un
-    # ERP distinto (mismos codigos, otros saldos). Sin este clear, los
-    # pares cacheados de la corrida anterior se reusarian (datos stale).
-    _cache_pares.clear()
+    # Cache de pares LOCAL a la corrida: sin estado compartido entre
+    # requests concurrentes. Se inyecta en find_matching_facturas.
+    cache_pares: Dict[str, tuple] = {}
 
     grupos = _construir_grupos(facturas)
     grupos_por_codigo: Dict[str, str] = {}
@@ -363,6 +361,7 @@ def conciliar(
                 coincidencias = find_matching_facturas(
                     g["facturas"], monto, cod_cliente=gid_asignado,
                     excluidas=facturas_consumidas if FACTURAS_UNA_SOLA_VEZ else None,
+                    cache_pares=cache_pares,
                 )
                 if coincidencias:
                     facturas_sugeridas = coincidencias

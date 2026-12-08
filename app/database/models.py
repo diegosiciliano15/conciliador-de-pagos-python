@@ -1,14 +1,22 @@
 from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, Text, ForeignKey
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import relationship , sessionmaker
+from sqlalchemy.orm import DeclarativeBase, relationship, sessionmaker
 import datetime
 
-#Conexión a la base de datos SQLite local(se creara un archivo conciliador.db)
-DATABASE_URL = "sqlite:///./conciliador.db"
+from app.settings import DATABASE_URL
 
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+
+class Base(DeclarativeBase):
+    pass
+
+
+# SQLite local por defecto (conciliador.db en el CWD). En la nube se
+# sobrescribe con la variable de entorno DATABASE_URL.
+_engine_kwargs = {}
+if DATABASE_URL.startswith("sqlite"):
+    _engine_kwargs["connect_args"] = {"check_same_thread": False}
+
+engine = create_engine(DATABASE_URL, **_engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base = declarative_base()
 
 class ClienteModel(Base):
     __tablename__ = "clientes"
@@ -86,30 +94,10 @@ class DetalleFacturaModel(Base):
     
 def init_db():
     """
-    Inicializa la base de datos. Si las tablas de conciliacion existen con
-    el schema viejo (sin metodo_match o con has_transaccion unique), se
-    eliminan y recrean (estan vacias o su contenido es prescindible).
-    Las tablas clientes y alias_clientes se preservan siempre.
+    Crea las tablas si no existen (create_all, no destructivo).
+
+    NOTA: no hay migraciones (Alembic) todavia; los cambios de schema
+    futuros deben manejarse aparte. Nunca se hacen DROP TABLE aqui:
+    perderia el historial de conciliaciones y los alias guardados.
     """
-    from sqlalchemy import inspect, text
-
-    inspector = inspect(engine)
-    tablas = inspector.get_table_names()
-
-    # Migracion: recrear tablas de conciliacion si tienen el schema viejo
-    tablas_conciliacion = ["detalle_facturas", "pagos_conciliados", "conciliaciones"]
-    necesita_migracion = False
-
-    if "pagos_conciliados" in tablas:
-        cols = {c["name"] for c in inspector.get_columns("pagos_conciliados")}
-        if "metodo_match" not in cols:
-            necesita_migracion = True
-
-    if necesita_migracion:
-        with engine.connect() as conn:
-            # Orden inverso de dependencias (hijos primero)
-            for tabla in tablas_conciliacion:
-                conn.execute(text(f"DROP TABLE IF EXISTS {tabla}"))
-            conn.commit()
-
     Base.metadata.create_all(bind=engine)
