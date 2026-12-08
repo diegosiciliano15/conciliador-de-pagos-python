@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+*.db
+__pycache__
+.pytest_cache
+.coverage
+htmlcov
+tests
+Notes
+*.md
+run.bat
+evaluar_matching.py
