@@ -1,30 +1,18 @@
 import logging
-import unicodedata
-from typing import List, Dict, Optional
+from typing import Dict, List
 
 import pandas as pd
 
+from app.parsers.base import (
+    aplicar_encabezado,
+    buscar_columna,
+    detectar_fila_encabezado,
+    limpiar_monto,
+    sin_tildes,
+    texto_celda,
+)
+
 logger = logging.getLogger("conciliador.erp")
-
-
-def _sin_tildes(texto: str) -> str:
-    """Quita acentos/tildes de un string para comparaciones robustas."""
-    nfkd = unicodedata.normalize("NFKD", texto)
-    return "".join(c for c in nfkd if not unicodedata.combining(c))
-
-
-def _buscar_columna(df: pd.DataFrame, *claves: str) -> Optional[str]:
-    """
-    Busca la primera columna del DataFrame cuyo nombre (sin tildes, en
-    minusculas) contenga alguna de las claves dadas. Devuelve el nombre
-    REAL de la columna (con tildes originales) o None.
-    """
-    claves_norm = [_sin_tildes(c).lower() for c in claves]
-    for col in df.columns:
-        col_norm = _sin_tildes(str(col)).lower()
-        if any(clave in col_norm for clave in claves_norm):
-            return col
-    return None
 
 
 def parse_erp_facturas(file_path: str) -> List[Dict]:
@@ -34,38 +22,32 @@ def parse_erp_facturas(file_path: str) -> List[Dict]:
 
     df = pd.read_excel(file_path, header=None)
 
-    # Buscar la fila de encabezados reales ('Numero de factura', 'Codigo de cliente', etc)
-    # Se compara sin tildes para ser robusto ante variaciones del ERP.
-    header_index = None
-    for idx, row in df.iterrows():
-        row_str_values = [str(val) for val in row.values]
-        row_norm = [_sin_tildes(v).lower() for v in row_str_values]
-        if any("numero de factura" in v for v in row_norm) and any(
-            "codigo de cliente" in v for v in row_norm
-        ):
-            header_index = idx
-            break
+    # Buscar la fila de encabezados reales ('Numero de factura',
+    # 'Codigo de cliente', etc). Se compara sin tildes para ser robusto
+    # ante variaciones del ERP.
+    header_index = detectar_fila_encabezado(
+        df, "numero de factura", "codigo de cliente"
+    )
 
     # Aplicamos el corte SOLO SI encontramos el indice de encabezado
     if header_index is not None:
-        df.columns = [str(col).strip() for col in df.iloc[header_index].values]
-        df = df.iloc[header_index + 1:].reset_index(drop=True)
+        df = aplicar_encabezado(df, header_index)
         logger.info("Columnas encontradas en el ERP: %s", df.columns.tolist())
     else:
         # Si no lo encuentra por texto, asumimos por defecto la primera fila (0)
         df.columns = [str(col).strip() for col in df.columns]
 
     # Detectar columnas de forma insensible a tildes
-    col_numero = _buscar_columna(df, "numero de factura")
-    col_cliente = _buscar_columna(df, "codigo de cliente")
-    col_razon = _buscar_columna(df, "razon social")
-    col_establecimiento = _buscar_columna(df, "establecimiento")
-    col_periodo = _buscar_columna(df, "periodo de servicio")
-    col_fecha = _buscar_columna(df, "fecha")
-    col_saldo = _buscar_columna(df, "saldo")
+    col_numero = buscar_columna(df, "numero de factura")
+    col_cliente = buscar_columna(df, "codigo de cliente")
+    col_razon = buscar_columna(df, "razon social")
+    col_establecimiento = buscar_columna(df, "establecimiento")
+    col_periodo = buscar_columna(df, "periodo de servicio")
+    col_fecha = buscar_columna(df, "fecha")
+    col_saldo = buscar_columna(df, "saldo")
     col_total = None
     for col in df.columns:
-        col_lower = _sin_tildes(str(col)).lower()
+        col_lower = sin_tildes(str(col)).lower()
         if ("total" in col_lower or "valor" in col_lower) and "saldo" not in col_lower:
             col_total = col
             break
@@ -79,10 +61,7 @@ def parse_erp_facturas(file_path: str) -> List[Dict]:
 
     # Limpiar columnas monetarias
     for col in [col_total, col_saldo]:
-        df[col] = pd.to_numeric(
-            df[col].astype(str).str.replace("$", "").str.replace(",", "").str.strip(),
-            errors="coerce",
-        ).fillna(0.0)
+        df[col] = limpiar_monto(df[col])
 
     # Filtrar solo facturas con saldo positivo > 0
     df_pendientes = df[df[col_saldo] > 0].copy()
@@ -90,12 +69,12 @@ def parse_erp_facturas(file_path: str) -> List[Dict]:
     facturas = []
     for _, row in df_pendientes.iterrows():
         facturas.append({
-            "numero_factura": str(row.get(col_numero, "")).strip() if col_numero else "",
-            "codigo_cliente": str(row.get(col_cliente, "")).strip() if col_cliente else "",
-            "razon_social": str(row.get(col_razon, "")).strip() if col_razon else "",
-            "nombre_establecimiento": str(row.get(col_establecimiento, "")).strip() if col_establecimiento else "",
-            "periodo": str(row.get(col_periodo, "")).strip() if col_periodo else "",
-            "fecha_emision": str(row.get(col_fecha, "")).strip() if col_fecha else "",
+            "numero_factura": texto_celda(row, col_numero),
+            "codigo_cliente": texto_celda(row, col_cliente),
+            "razon_social": texto_celda(row, col_razon),
+            "nombre_establecimiento": texto_celda(row, col_establecimiento),
+            "periodo": texto_celda(row, col_periodo),
+            "fecha_emision": texto_celda(row, col_fecha),
             "total_factura": round(float(row.get(col_total, 0.0)), 2),
             "saldo_pendiente": round(float(row.get(col_saldo, 0.0)), 2),
         })
